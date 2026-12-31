@@ -78,6 +78,15 @@
             </select>
           </div>
           <div>
+            <label for="calc-burst">Traffic Burst Multiplier</label>
+            <select id="calc-burst" name="peakMultiplier">
+              <option value="1" selected>1x steady (24/7 avg)</option>
+              <option value="2">2x business hours</option>
+              <option value="3">3x daytime peak</option>
+              <option value="5">5x spiky agentic</option>
+            </select>
+          </div>
+          <div>
             <label for="calc-tokens-m">Monthly Volume (M tokens)</label>
             <input id="calc-tokens-m" name="monthlyTokensMillions" type="number" min="1" max="10000" step="10" value="100">
           </div>
@@ -132,6 +141,8 @@
           <button type="button" id="export-json-btn" class="btn-secondary export-btn" hidden>Download JSON (.json)</button>
           <button type="button" id="export-csv-btn" class="btn-secondary export-btn" hidden>Download CSV (.csv)</button>
           <button type="button" id="copy-quote-btn" class="btn-secondary export-btn" hidden>Copy Quote (.md)</button>
+          <button type="button" id="import-json-btn" class="btn-secondary export-btn">Import Quote (.json)</button>
+          <input type="file" id="import-json-file" accept=".json,application/json" hidden>
         </div>
         <ul id="reservation-history" class="plan-list history-list"></ul>
       </section>

@@ -113,6 +113,12 @@ export class SiteData {
         minimum: 1,
         maximum: 256,
         description: "Optional max context length in thousands of tokens (default 8; adds KV-cache VRAM headroom above 8k)."
+      },
+      peakMultiplier: {
+        type: "number",
+        minimum: 1,
+        maximum: 10,
+        description: "Optional daytime burst multiplier over 730h average throughput (1 to 10, default 1)."
       }
     }
   };
@@ -143,6 +149,10 @@ export class SiteData {
     if (!Number.isFinite(contextLengthK) || contextLengthK < 1 || contextLengthK > 256) {
       return { ok: false, reason: "Context length must be between 1 and 256 (in thousands of tokens).", field: "contextLengthK" };
     }
+    const peakMultiplier = args.peakMultiplier === undefined ? 1 : Number(args.peakMultiplier);
+    if (!Number.isFinite(peakMultiplier) || peakMultiplier < 1 || peakMultiplier > 10) {
+      return { ok: false, reason: "Traffic burst multiplier must be between 1 and 10.", field: "peakMultiplier" };
+    }
 
     const kvMultiplier = contextLengthK <= 8
       ? 1.2
@@ -152,11 +162,12 @@ export class SiteData {
     const requiredSustainedTokPerSec = Number(
       ((monthlyTokensMillions * 1_000_000) / SiteData.BILLING_SECONDS_PER_MONTH).toFixed(1)
     );
+    const requiredPeakTokPerSec = Number((requiredSustainedTokPerSec * peakMultiplier).toFixed(1));
 
     const dedicatedOptions = [];
     for (const sku of SiteData.CATALOG.filter((item) => item.tier === "gpu-node")) {
       const vramNodesNeeded = Math.ceil(requiredVramGb / sku.vramGb);
-      const throughputNodesNeeded = Math.ceil(requiredSustainedTokPerSec / sku.maxTokensPerSec);
+      const throughputNodesNeeded = Math.ceil(requiredPeakTokPerSec / sku.maxTokensPerSec);
       const nodesNeeded = Math.max(vramNodesNeeded, throughputNodesNeeded);
       const bottleneck = throughputNodesNeeded > vramNodesNeeded
         ? "throughput"
@@ -165,7 +176,7 @@ export class SiteData {
       const totalVramGb = sku.vramGb * nodesNeeded;
       const peakTokensPerSec = sku.maxTokensPerSec * nodesNeeded;
       const vramUtilPct = Number(((requiredVramGb / totalVramGb) * 100).toFixed(1));
-      const throughputUtilPct = Number(((requiredSustainedTokPerSec / peakTokensPerSec) * 100).toFixed(1));
+      const throughputUtilPct = Number(((requiredPeakTokPerSec / peakTokensPerSec) * 100).toFixed(1));
       const monthlyUsd = Number((sku.monthlyUsd * nodesNeeded).toFixed(2));
       dedicatedOptions.push({
         id: sku.id,
@@ -248,7 +259,7 @@ export class SiteData {
     const gpuSkus = SiteData.CATALOG.filter((item) => item.tier === "gpu-node");
     let breakEvenTokensMillions = null;
     for (let vol = 50; vol <= 2500; vol += 50) {
-      const volTps = (vol * 1_000_000) / SiteData.BILLING_SECONDS_PER_MONTH;
+      const volTps = ((vol * 1_000_000) / SiteData.BILLING_SECONDS_PER_MONTH) * peakMultiplier;
       let cheapestDedUsd = Infinity;
       for (const sku of gpuSkus) {
         const nodes = Math.max(
@@ -272,11 +283,13 @@ export class SiteData {
       quantization: args.quantization,
       quantizationLabel: quantSpec.label,
       contextLengthK,
+      peakMultiplier,
       kvMultiplier,
       kvHeadroomPct,
       monthlyTokensMillions,
       requiredVramGb,
       requiredSustainedTokPerSec,
+      requiredPeakTokPerSec,
       dedicatedOptions,
       recommendedDedicated,
       serverlessComparison,

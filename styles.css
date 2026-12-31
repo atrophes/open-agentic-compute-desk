@@ -137,7 +137,8 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 .metrics-grid dd { margin: 2px 0 0; font-weight: 700; font-size: 14px; }
 
 .plan-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
-.plan-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.plan-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.plan-row > span { min-width: 0; overflow-wrap: anywhere; }
 .plan-row-actions { display: flex; gap: 6px; flex-shrink: 0; }
 .plan-row-actions button { padding: 4px 10px; background: #e2e8f0; color: var(--fg); }
 .plan-row-actions .btn-remove { background: #fee2e2; color: #991b1b; }
@@ -191,7 +192,7 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 .btn-preset:hover { background: #e2e8f0; }
 .sizing-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: end; }
 .sizing-grid label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px; color: var(--muted); }
-.sizing-action { grid-column: 1 / -1; }
+.sizing-action { align-self: end; }
 .sizing-action button { width: 100%; }
 .calc-output { margin-top: 12px; padding: 12px; background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
 .calc-output.calc-error { background: #fef2f2; border-color: #fecaca; color: #991b1b; }

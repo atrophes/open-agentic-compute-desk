@@ -919,6 +919,8 @@ class AgentifiedSiteTest {
     const snapJson = JSON.parse(App.page.buildQuoteJson(snapRes.receipt));
     assert.equal(snapJson.sizingBasis.modelBillions, 70);
     assert.equal(snapJson.sizingBasis.contextLengthK, 128);
+    assert.equal(snapJson.sizingBasis.peakMultiplier, 1);
+    assert.equal(snapJson.annualRunRateUsd, snapRes.receipt.annualRunRateUsd);
     assert.equal(snapJson.dedicatedMonthlyUsd, snapRes.receipt.dedicatedMonthlyUsd);
     assert.equal(snapJson.serverlessMonthlyUsd, snapRes.receipt.serverlessMonthlyUsd);
     const snapMd = App.page.buildQuoteMarkdown(snapRes.receipt);
@@ -943,7 +945,7 @@ class AgentifiedSiteTest {
     assert.ok(quoteCsv.includes("\"' -L40S") === false && quoteCsv.includes("\"'-L40S, \"\"Node\"\"\""));
     assert.ok(!quoteCsv.includes("RSV-"), "Quote CSV must never leak private sly_data.reservation_code.");
 
-    // Verify history list renders Reload, .md, .json, and .csv buttons and Reload restores plan + form fields
+    // Verify history list renders Reload, .md, .json, and .csv buttons and Reload restores plan, form fields, and sizingBasis
     const histRow = document.getElementById("reservation-history").children[0];
     const histButtons = histRow.children[1].children;
     assert.equal(histButtons[0].textContent, "Reload");
@@ -961,6 +963,109 @@ class AgentifiedSiteTest {
     assert.equal(document.getElementById("field-workspaceName").value, "Snapshot Eval");
     assert.equal(App.page.getState().plan.some((row) => row.id === "api-embed-bge-m3"), false);
     assert.equal(App.page.getState().plan.some((row) => row.id === "gpu-l40s-node" && row.quantity === 2), true);
+    assert.equal(App.page.latestSizing?.modelBillions, 70);
+    assert.equal(App.page.latestSizing?.contextLengthK, 128);
+    assert.equal(document.getElementById("calc-model-b").value, "70");
+    assert.equal(document.getElementById("calc-context-k").value, "128");
+
+    // Verify reloading a quote without sizingBasis clears stale latestSizing
+    App.page.reloadReservation({
+      requestId: "INF-0001",
+      workspaceName: "No Sizing",
+      contactEmail: "none@example.com",
+      region: "eu-central",
+      items: [{ id: "api-qwen3-32b", quantity: 2 }],
+      sizingBasis: null
+    });
+    assert.equal(App.page.latestSizing, null);
+    assert.equal(document.getElementById("plan-fit-banner").hidden, true);
+
+    // Verify burst multiplier (peakMultiplier) validation, throughput node scaling, export notes, and bridge parity
+    const badBurst = App.page.estimateWorkloadFit({
+      modelBillions: 32,
+      quantization: "fp8",
+      monthlyTokensMillions: 200,
+      peakMultiplier: 11
+    });
+    assert.equal(badBurst.ok, false);
+    assert.equal(badBurst.field, "peakMultiplier");
+
+    const burstFit = App.page.estimateWorkloadFit({
+      modelBillions: 32,
+      quantization: "fp8",
+      contextLengthK: 32,
+      monthlyTokensMillions: 400,
+      peakMultiplier: 3
+    });
+    assert.equal(burstFit.ok, true);
+    assert.equal(burstFit.peakMultiplier, 3);
+    assert.equal(burstFit.requiredSustainedTokPerSec, 152.2);
+    assert.equal(burstFit.requiredPeakTokPerSec, 456.6);
+    const h100Burst = burstFit.dedicatedOptions.find((o) => o.id === "gpu-h100-node");
+    assert.equal(h100Burst.vramNodesNeeded, 1);
+    assert.equal(h100Burst.throughputNodesNeeded, 3);
+    assert.equal(h100Burst.nodesNeeded, 3);
+    assert.equal(h100Burst.bottleneck, "throughput");
+
+    App.page.replacePlanWith("gpu-h100-node", 2);
+    assert.match(document.getElementById("plan-fit-banner").textContent, /Throughput Shortfall: 380 \/ 456\.6 tok\/s/);
+    const burstRes = App.page.submitReservation({
+      workspaceName: "Burst Eval",
+      contactEmail: "burst@example.com",
+      region: "us-east",
+      expectedVersion: App.page.getState().version
+    });
+    assert.equal(burstRes.ok, true);
+    assert.match(App.page.buildQuoteMarkdown(burstRes.receipt), /456\.6 tok\/s target @ 3x burst/);
+    assert.match(App.page.buildQuoteCsv(burstRes.receipt), /456\.6 tok\/s peak \(3x\)/);
+
+    const bridge = await AgentifiedSiteTest.bridgeActions();
+    const bridgeBurst = await bridge.get(ESTIMATE_ACTION).execute({
+      modelBillions: 32,
+      quantization: "fp8",
+      contextLengthK: 32,
+      monthlyTokensMillions: 400,
+      peakMultiplier: 3
+    });
+    assert.deepEqual(bridgeBurst, burstFit);
+
+    document.getElementById("calc-model-b").setAttribute("aria-invalid", "true");
+    document.getElementById("preset-128k").dispatch("click");
+    assert.equal(document.getElementById("calc-model-b").getAttribute("aria-invalid"), null);
+    assert.equal(document.getElementById("calc-burst").value, "3");
+
+    // Verify editing sizing/reservation fields clears aria-invalid and reservation error
+    document.getElementById("calc-model-b").setAttribute("aria-invalid", "true");
+    document.getElementById("calc-model-b").dispatch("input");
+    assert.equal(document.getElementById("calc-model-b").getAttribute("aria-invalid"), null);
+    App.page.showRefusal("Bad email", "contactEmail");
+    assert.equal(document.getElementById("reservation-error").hidden, false);
+    document.getElementById("field-contactEmail").dispatch("input");
+    assert.equal(document.getElementById("reservation-error").hidden, true);
+
+    // Verify inferdesk-quote/v1 JSON import round-trip & fail-closed validation
+    const exportedForImport = App.page.buildQuoteJson(burstRes.receipt);
+    App.page.replacePlanWith("api-embed-bge-m3", 1);
+    document.getElementById("field-workspaceName").value = "Changed";
+    const badImport = App.page.importQuoteJson(JSON.stringify({
+      schema: "inferdesk-quote/v1",
+      items: [{ id: "unknown-sku", quantity: 1 }]
+    }));
+    assert.equal(badImport.ok, false);
+    assert.equal(App.page.getState().plan[0].id, "api-embed-bge-m3", "Failed import must not mutate plan.");
+    const badBidiImport = App.page.importQuoteJson(JSON.stringify({
+      schema: "inferdesk-quote/v1",
+      workspaceName: "Evil\u202eCorp",
+      items: [{ id: "gpu-h100-node", quantity: 1 }]
+    }));
+    assert.equal(badBidiImport.ok, false);
+    const imported = App.page.importQuoteJson(exportedForImport);
+    assert.equal(imported.ok, true);
+    assert.equal(document.getElementById("field-workspaceName").value, "Burst Eval");
+    assert.equal(App.page.getState().plan[0].id, "gpu-h100-node");
+    assert.equal(App.page.getState().plan[0].quantity, 2);
+    assert.equal(App.page.latestSizing?.peakMultiplier, 3);
+    assert.match(document.getElementById("reservation-status").textContent, /Imported INF-.*into active plan/);
 
     // Verify copyLatestQuote handles rejected clipboard promises without throwing
     const prevNavigator = globalThis.navigator;
