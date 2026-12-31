@@ -848,6 +848,32 @@ class AgentifiedSiteTest {
     assert.equal(quoteJson.annualRunRateUsd, 9460.8);
     assert.equal("reservation_code" in quoteJson, false);
 
+    // Verify reservation snapshots sizingBasis so history exports keep original sizing even after recalc
+    App.page.estimateWorkloadFit({
+      modelBillions: 70,
+      quantization: "fp8",
+      contextLengthK: 128,
+      monthlyTokensMillions: 200
+    });
+    const snapRes = App.page.submitReservation({
+      workspaceName: "Snapshot Eval",
+      contactEmail: "snap@example.com",
+      region: "us-east",
+      expectedVersion: App.page.getState().version
+    });
+    assert.equal(snapRes.ok, true);
+    App.page.estimateWorkloadFit({
+      modelBillions: 32,
+      quantization: "int4",
+      contextLengthK: 8,
+      monthlyTokensMillions: 50
+    });
+    const snapJson = JSON.parse(App.page.buildQuoteJson(snapRes.receipt));
+    assert.equal(snapJson.sizingBasis.modelBillions, 70);
+    assert.equal(snapJson.sizingBasis.contextLengthK, 128);
+    const snapMd = App.page.buildQuoteMarkdown(snapRes.receipt);
+    assert.ok(snapMd.includes("70B FP8 (8-bit) @ 128k"));
+
     // Verify copyLatestQuote handles rejected clipboard promises without throwing
     const prevNavigator = globalThis.navigator;
     Object.defineProperty(globalThis, "navigator", {

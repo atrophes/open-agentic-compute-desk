@@ -265,7 +265,18 @@ class InferDeskPage {
       totalVramGb: check.totalVramGb,
       peakTokensPerSec: check.peakTokensPerSec,
       items: check.items,
-      versionSubmitted: this.version
+      versionSubmitted: this.version,
+      sizingBasis: this.latestSizing
+        ? {
+            modelBillions: this.latestSizing.modelBillions,
+            quantization: this.latestSizing.quantization,
+            quantizationLabel: this.latestSizing.quantizationLabel,
+            contextLengthK: this.latestSizing.contextLengthK,
+            monthlyTokensMillions: this.latestSizing.monthlyTokensMillions,
+            requiredVramGb: this.latestSizing.requiredVramGb,
+            requiredSustainedTokPerSec: this.latestSizing.requiredSustainedTokPerSec
+          }
+        : null
     };
     this.reservationHistory = [{ ...this.latestReservation }, ...this.reservationHistory].slice(0, 5);
     this.clearRefusal();
@@ -307,6 +318,7 @@ class InferDeskPage {
     const annualRunRate = Number.isFinite(Number(reservation.monthlyTotalUsd))
       ? SiteData.formatUsd(Number(reservation.monthlyTotalUsd) * 12)
       : null;
+    const sizing = reservation.sizingBasis !== undefined ? reservation.sizingBasis : this.latestSizing;
     const lines = [
       `# InferDesk Capacity Quote ${InferDeskPage.sanitizeMdCell(reservation.requestId)}`,
       "",
@@ -317,7 +329,7 @@ class InferDeskPage {
       `- **Est. Peak Throughput:** ${reservation.peakTokensPerSec} tok/s`,
       `- **Estimated Monthly Total:** ${reservation.monthlyTotalFormatted}/mo`,
       ...(annualRunRate ? [`- **Estimated Annual Run Rate:** ${annualRunRate}/yr`] : []),
-      ...(this.latestSizing ? [`- **Active Sizing Basis:** ${this.latestSizing.modelBillions}B ${this.latestSizing.quantizationLabel} @ ${this.latestSizing.contextLengthK}k (${this.latestSizing.requiredVramGb} GB VRAM, ${this.latestSizing.requiredSustainedTokPerSec} tok/s sustained)`] : []),
+      ...(sizing ? [`- **Active Sizing Basis:** ${sizing.modelBillions}B ${sizing.quantizationLabel} @ ${sizing.contextLengthK}k (${sizing.requiredVramGb} GB VRAM, ${sizing.requiredSustainedTokPerSec} tok/s sustained)`] : []),
       "",
       "## Selected Workloads",
       "| SKU | Qty | Unit Monthly | Line Monthly |",
@@ -339,6 +351,7 @@ class InferDeskPage {
       return "";
     }
     const policies = this.readPagePolicies();
+    const sizing = reservation.sizingBasis !== undefined ? reservation.sizingBasis : this.latestSizing;
     const payload = {
       schema: "inferdesk-quote/v1",
       requestId: reservation.requestId,
@@ -350,6 +363,7 @@ class InferDeskPage {
       peakTokensPerSec: reservation.peakTokensPerSec,
       monthlyTotalUsd: reservation.monthlyTotalUsd,
       annualRunRateUsd: Number((reservation.monthlyTotalUsd * 12).toFixed(2)),
+      sizingBasis: sizing ? { ...sizing } : null,
       items: reservation.items.map((row) => ({ ...row })),
       policies
     };
