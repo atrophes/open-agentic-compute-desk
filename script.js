@@ -620,18 +620,30 @@ class InferDeskPage {
     if (fitBanner) {
       if (this.latestSizing && totals.plan.length > 0) {
         const reqVram = this.latestSizing.requiredVramGb;
+        const reqTps = this.latestSizing.requiredSustainedTokPerSec;
         const hasGpu = totals.dedicatedMonthlyUsd > 0;
+        const vramMet = totals.totalVramGb >= reqVram;
+        const tpsMet = totals.peakTokensPerSec >= reqTps;
         fitBanner.hidden = false;
         if (!hasGpu) {
           fitBanner.className = "fit-banner fit-ok";
-          fitBanner.textContent = `Serverless mode active (managed VRAM for ${reqVram} GB target).`;
-        } else if (totals.totalVramGb >= reqVram) {
+          fitBanner.textContent = `Serverless mode active (managed VRAM & throughput for ${reqVram} GB / ${reqTps} tok/s target).`;
+        } else if (vramMet && tpsMet) {
           fitBanner.className = "fit-banner fit-ok";
-          fitBanner.textContent = `VRAM Target Met: ${totals.totalVramGb} GB provisioned >= ${reqVram} GB required.`;
-        } else {
+          fitBanner.textContent = `VRAM Target Met: ${totals.totalVramGb} GB provisioned >= ${reqVram} GB required · Throughput OK: ${totals.peakTokensPerSec} >= ${reqTps} tok/s.`;
+        } else if (!vramMet && tpsMet) {
           const gap = Number((reqVram - totals.totalVramGb).toFixed(1));
           fitBanner.className = "fit-banner fit-warn";
           fitBanner.textContent = `VRAM Shortfall: ${totals.totalVramGb} GB / ${reqVram} GB required (+${gap} GB needed).`;
+        } else if (vramMet && !tpsMet) {
+          const tpsGap = Number((reqTps - totals.peakTokensPerSec).toFixed(1));
+          fitBanner.className = "fit-banner fit-warn";
+          fitBanner.textContent = `Throughput Shortfall: ${totals.peakTokensPerSec} / ${reqTps} tok/s required (+${tpsGap} tok/s needed; VRAM OK).`;
+        } else {
+          const vramGap = Number((reqVram - totals.totalVramGb).toFixed(1));
+          const tpsGap = Number((reqTps - totals.peakTokensPerSec).toFixed(1));
+          fitBanner.className = "fit-banner fit-warn";
+          fitBanner.textContent = `VRAM Shortfall: ${totals.totalVramGb} GB / ${reqVram} GB (+${vramGap} GB) & Throughput Shortfall: ${totals.peakTokensPerSec} / ${reqTps} tok/s (+${tpsGap} tok/s).`;
         }
       } else {
         fitBanner.hidden = true;
@@ -721,7 +733,7 @@ class InferDeskPage {
     const p2 = document.createElement("p");
     if (s.recommendedDedicated) {
       const r = s.recommendedDedicated;
-      p2.textContent = `Best dedicated fit: ${r.nodesNeeded}x ${r.name} (${r.totalVramGb} GB VRAM, ~${r.peakTokensPerSec} tok/s, ${r.bottleneck}-sized) at ${r.monthlyFormatted}/mo.`;
+      p2.textContent = `Best dedicated fit: ${r.nodesNeeded}x ${r.name} (${r.totalVramGb} GB VRAM, ~${r.peakTokensPerSec} tok/s, ${r.bottleneck}-sized) at ${r.monthlyFormatted}/mo (~${SiteData.formatUsd(r.effectiveUsdPer1MTokens)}/1M tok).`;
     } else {
       p2.textContent = "Dedicated GPU fit exceeds the 50-node single-SKU quote cap; contact engineering for custom bare-metal.";
     }
@@ -729,7 +741,7 @@ class InferDeskPage {
     const p3 = document.createElement("p");
     const sv = s.serverlessComparison;
     let p3Text = sv.withinPolicyLimit
-      ? `Serverless baseline (${s.monthlyTokensMillions}M tokens/mo): ${sv.packsNeeded}x ${sv.name} at ${sv.monthlyFormatted}/mo.`
+      ? `Serverless baseline (${s.monthlyTokensMillions}M tokens/mo): ${sv.packsNeeded}x ${sv.name} at ${sv.monthlyFormatted}/mo (~${SiteData.formatUsd(sv.effectiveUsdPer1MTokens)}/1M tok).`
       : `Serverless ${sv.name} volume (${sv.packsNeeded} packs) exceeds the 50-pack single-SKU limit.`;
     if (s.monthlySavingsFormatted && s.breakEvenTokensMillions !== null) {
       p3Text += ` Estimated savings: ${s.monthlySavingsFormatted}/mo (dedicated beats serverless above ~${s.breakEvenTokensMillions}M tokens/mo).`;
@@ -742,7 +754,7 @@ class InferDeskPage {
     table.className = "sizing-table";
     const thead = document.createElement("thead");
     const headRow = document.createElement("tr");
-    for (const col of ["Option", "Qty", "Capacity", "Est. Monthly", "Fit"]) {
+    for (const col of ["Option", "Qty", "Capacity", "Est. Monthly", "$/1M tok", "Fit"]) {
       const th = document.createElement("th");
       th.textContent = col;
       headRow.append(th);
@@ -757,6 +769,7 @@ class InferDeskPage {
         qty: `${opt.nodesNeeded} node(s)`,
         cap: `${opt.totalVramGb} GB · ${opt.peakTokensPerSec} tok/s`,
         monthly: opt.monthlyFormatted,
+        per1M: SiteData.formatUsd(opt.effectiveUsdPer1MTokens),
         withinLimit: opt.withinPolicyLimit,
         bottleneck: opt.bottleneck
       })),
@@ -766,6 +779,7 @@ class InferDeskPage {
         qty: `${sv.packsNeeded} pack(s)`,
         cap: `${sv.packsNeeded * 50}M tok/mo`,
         monthly: sv.monthlyFormatted,
+        per1M: SiteData.formatUsd(sv.effectiveUsdPer1MTokens),
         withinLimit: sv.withinPolicyLimit,
         bottleneck: "managed"
       }
@@ -775,7 +789,7 @@ class InferDeskPage {
       const isBest = row.id === s.lowerCostOption;
       if (isBest) tr.className = "is-best-row";
       const statusText = !row.withinLimit ? ">50 cap" : (isBest ? `Best cost (${row.bottleneck})` : `Eligible (${row.bottleneck})`);
-      for (const val of [row.name, row.qty, row.cap, row.monthly, statusText]) {
+      for (const val of [row.name, row.qty, row.cap, row.monthly, row.per1M, statusText]) {
         const td = document.createElement("td");
         td.textContent = val;
         tr.append(td);
@@ -789,6 +803,18 @@ class InferDeskPage {
 
     if (s.recommendedPlanItem) {
       const item = s.recommendedPlanItem;
+      const replaceBtn = document.createElement("button");
+      replaceBtn.type = "button";
+      replaceBtn.className = "btn-secondary calc-apply-btn";
+      replaceBtn.textContent = `Replace Plan with ${item.quantity}x ${item.name}`;
+      replaceBtn.addEventListener("click", () => {
+        const updates = [...this.cart.keys()]
+          .filter((id) => id !== item.id)
+          .map((id) => ({ id, quantity: 0 }));
+        updates.push({ id: item.id, quantity: item.quantity });
+        this.setPlanQuantities(updates);
+      });
+
       const applyBtn = document.createElement("button");
       applyBtn.type = "button";
       applyBtn.className = "btn-add calc-apply-btn";
@@ -796,7 +822,7 @@ class InferDeskPage {
       applyBtn.addEventListener("click", () => {
         this.addToPlan(item.id, item.quantity);
       });
-      out.append(applyBtn);
+      out.append(replaceBtn, applyBtn);
     }
   }
 
@@ -831,6 +857,8 @@ class InferDeskPage {
         li.className = "plan-row";
         const summary = document.createElement("span");
         summary.textContent = `${item.requestId} — ${item.workspaceName} (${item.region}): ${item.monthlyTotalFormatted}/mo`;
+        const actions = document.createElement("div");
+        actions.className = "history-actions";
         const dlBtn = document.createElement("button");
         dlBtn.type = "button";
         dlBtn.className = "btn-secondary history-export-btn";
@@ -839,7 +867,16 @@ class InferDeskPage {
         dlBtn.addEventListener("click", () => {
           this.downloadLatestQuote(item);
         });
-        li.append(summary, dlBtn);
+        const dlJsonBtn = document.createElement("button");
+        dlJsonBtn.type = "button";
+        dlJsonBtn.className = "btn-secondary history-export-btn";
+        dlJsonBtn.textContent = ".json";
+        dlJsonBtn.setAttribute("aria-label", `Download JSON quote ${item.requestId}`);
+        dlJsonBtn.addEventListener("click", () => {
+          this.downloadLatestQuoteJson(item);
+        });
+        actions.append(dlBtn, dlJsonBtn);
+        li.append(summary, actions);
         historyEl.append(li);
       }
     }

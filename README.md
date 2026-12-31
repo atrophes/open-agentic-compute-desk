@@ -1,6 +1,6 @@
 # InferDesk — Open Agentic AI Compute & Inference Quote Desk
 
-An **Open Agentic Web (MVP Profile 0.3)** static web application (**v0.5.0**) built for the **Open Agentic Web Challenge** ($10,000, Devpost deadline Jan 11, 2027).
+An **Open Agentic Web (MVP Profile 0.3)** static web application (**v0.6.0**) built for the **Open Agentic Web Challenge** ($10,000, Devpost deadline Jan 11, 2027).
 
 InferDesk lets engineering teams compare dedicated GPU nodes (`H100 80GB`, `L40S 48GB`, `MI300X 192GB`) and serverless open-weight token packs (`Qwen3-32B`, `Nemotron-Ultra-253B`, `BGE-M3`), estimate VRAM & dedicated-vs-serverless monthly costs from model size/quantization/token volume, size monthly inference capacity plans, export sanitized Markdown and JSON quotes, and submit confirmed capacity quote requests—either directly through the UI or via the browser-executed BYOK assistant (`infer_desk`).
 
@@ -9,9 +9,9 @@ InferDesk lets engineering teams compare dedicated GPU nodes (`H100 80GB`, `L40S
 - **Shared Page Controller (`App.page` in `script.js`):** Manual buttons/forms and `website_*` agent tools execute the exact same validation and state transitions.
 - **Safety & Consent Boundaries (`site-actions.js`, `site.js`):**
   - `get_site_state` (`read`): reads live catalog, plan, `version`, and DOM SLA/billing/exclusion policies (`#policy-*`).
-  - `estimate_workload_fit` (`read`): computes required VRAM (with dynamic context-window KV-cache headroom `8k`–`256k`, `1.20x`–`1.92x`) AND required sustained throughput (`tok/s` across the 730h billing month, surfacing `vram` vs `throughput` vs `balanced` bottleneck), compares all dedicated GPU options vs serverless token packs in a side-by-side table, calculates monthly cost savings and break-even token volume, drives the live plan VRAM-target fit banner & dedicated/serverless spend breakdown bar, and enables 1-click UI plan application without mutating state during read calls.
+  - `estimate_workload_fit` (`read`): computes required VRAM (with dynamic context-window KV-cache headroom `8k`–`256k`, `1.20x`–`1.92x`) AND required sustained throughput (`tok/s` over the 730h billing month, surfacing `vram` vs `throughput` vs `balanced` bottleneck) plus effective `$/1M tokens` unit economics, compares all dedicated GPU options vs serverless token packs in a side-by-side table, calculates monthly cost savings and break-even token volume, drives the live joint VRAM + throughput fit banner & dedicated/serverless spend breakdown bar, and enables 1-click **Add** or **Replace Plan** UI application without mutating state during read calls.
   - `add_to_plan` / `set_plan_quantities` (`write`): reversible plan updates without stealing focus.
-  - `submit_reservation` (`irreversible`): optimistic `expectedVersion` concurrency check, read-only pre-validation before opening the custom `.assistant-review` modal, `sizingBasis` snapshotting across `.md`/`.json` (`inferdesk-quote/v1`) exports and history re-exports, and private `sly_data.reservation_code` (`allow.to_upstream`) stripped from model-visible outputs and exported quotes.
+  - `submit_reservation` (`irreversible`): optimistic `expectedVersion` concurrency check, read-only pre-validation before opening the custom `.assistant-review` modal, `sizingBasis` snapshotting across `.md`/`.json` (`inferdesk-quote/v1`) exports and both `.md`/`.json` history re-exports, and private `sly_data.reservation_code` (`allow.to_upstream`) stripped from model-visible outputs and exported quotes.
 - **Cross-Site Interoperability (`bridge/bridge-actions.js`):** Shares read-only `get_site_state` and `estimate_workload_fit` (`callerOrigins: ["*"]`) via `bridge/action-bridge.html` so any partner Open Agentic Website can inspect live GPU/token pricing, SLAs, and workload sizing in the visitor's browser.
 
 ## Verify Locally (Node 22+ & Chrome)

@@ -178,8 +178,12 @@ export class SiteData {
       });
     }
     const validDedicated = dedicatedOptions.filter((opt) => opt.withinPolicyLimit);
-    validDedicated.sort((a, b) => a.monthlyUsd - b.monthlyUsd);
+    validDedicated.sort((a, b) => a.monthlyUsd - b.monthlyUsd || b.totalVramGb - a.totalVramGb || b.peakTokensPerSec - a.peakTokensPerSec);
     const recommendedDedicated = validDedicated[0] || null;
+
+    for (const opt of dedicatedOptions) {
+      opt.effectiveUsdPer1MTokens = Number((opt.monthlyUsd / monthlyTokensMillions).toFixed(2));
+    }
 
     const packId = modelBillions <= 35 ? "api-qwen3-32b" : "api-nemotron-253b";
     const packSku = SiteData.CATALOG.find((item) => item.id === packId);
@@ -191,7 +195,8 @@ export class SiteData {
       packsNeeded,
       withinPolicyLimit: packsNeeded <= 50,
       monthlyUsd: serverlessMonthlyUsd,
-      monthlyFormatted: SiteData.formatUsd(serverlessMonthlyUsd)
+      monthlyFormatted: SiteData.formatUsd(serverlessMonthlyUsd),
+      effectiveUsdPer1MTokens: Number((serverlessMonthlyUsd / monthlyTokensMillions).toFixed(2))
     };
 
     let lowerCostOption = "custom-quote-required";

@@ -625,9 +625,12 @@ class AgentifiedSiteTest {
 
     const histRows = document.getElementById("reservation-history").children;
     assert.ok(histRows.length >= 2);
-    const histBtn = histRows[0].children[1];
-    assert.equal(histBtn.tag, "button");
-    assert.equal(histBtn.textContent, ".md");
+    const histActions = histRows[0].children[1];
+    assert.equal(histActions.tag, "div");
+    assert.equal(histActions.children[0].tag, "button");
+    assert.equal(histActions.children[0].textContent, ".md");
+    assert.equal(histActions.children[1].tag, "button");
+    assert.equal(histActions.children[1].textContent, ".json");
   }
 
   static async testEstimateWorkloadFitRunsAsReadTool(t) {
@@ -789,6 +792,23 @@ class AgentifiedSiteTest {
     assert.equal(l40sHigh.throughputNodesNeeded, 7);
     assert.equal(l40sHigh.nodesNeeded, 7);
     assert.equal(l40sHigh.bottleneck, "throughput");
+    assert.equal(l40sHigh.effectiveUsdPer1MTokens, 2.76);
+    assert.equal(highTps.serverlessComparison.effectiveUsdPer1MTokens, 0.36);
+
+    // Verify joint VRAM + Throughput fit banner detects throughput shortfall even when VRAM is met
+    await App.page.setPlanQuantities([{ id: "gpu-mi300x-node", quantity: 1 }]);
+    assert.match(fitBanner.textContent, /Throughput Shortfall: 230 \/ 761 tok\/s required.*VRAM OK/);
+
+    // Verify one-click "Replace Plan with ..." swaps existing SKUs cleanly
+    const outChildren = document.getElementById("calc-output").children;
+    const replaceBtn = outChildren.at(-2);
+    assert.equal(replaceBtn.tag, "button");
+    assert.match(replaceBtn.textContent, /Replace Plan with 40x Serverless Qwen3-32B Pack/);
+    replaceBtn.dispatch("click");
+    const replacedPlan = App.page.getState().plan;
+    assert.equal(replacedPlan.length, 1);
+    assert.equal(replacedPlan[0].id, "api-qwen3-32b");
+    assert.equal(replacedPlan[0].quantity, 40);
 
     const bridge = await AgentifiedSiteTest.bridgeActions();
     const bridgeEstimate = await bridge.get(ESTIMATE_ACTION).execute({
@@ -873,6 +893,13 @@ class AgentifiedSiteTest {
     assert.equal(snapJson.sizingBasis.contextLengthK, 128);
     const snapMd = App.page.buildQuoteMarkdown(snapRes.receipt);
     assert.ok(snapMd.includes("70B FP8 (8-bit) @ 128k"));
+
+    // Verify history list renders both .md and .json re-export buttons
+    const histRow = document.getElementById("reservation-history").children[0];
+    const histButtons = histRow.children[1].children;
+    assert.equal(histButtons[0].textContent, ".md");
+    assert.equal(histButtons[1].textContent, ".json");
+    assert.match(histButtons[1].getAttribute("aria-label"), /Download JSON quote INF-/);
 
     // Verify copyLatestQuote handles rejected clipboard promises without throwing
     const prevNavigator = globalThis.navigator;
