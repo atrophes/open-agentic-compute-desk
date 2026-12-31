@@ -1,0 +1,9 @@
+/*.json
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=300
+
+/.well-known/*
+  Access-Control-Allow-Origin: *
+
+/bridge/*
+  Access-Control-Allow-Origin: *

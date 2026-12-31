@@ -1,0 +1,768 @@
+import { SiteData } from "./site-data.js";
+
+/**
+ * InferDesk standalone page controller.
+ * Both the manual UI controls and site-actions.js call App.page methods.
+ */
+class InferDeskPage {
+  constructor() {
+    this.filterTier = "all";
+    this.cart = new Map();
+    this.version = 0;
+    this.latestReservation = null;
+    this.reservationHistory = [];
+    this.latestSizing = null;
+    this.reservationCounter = 0;
+    this.bindEvents();
+    this.renderAll();
+  }
+
+  catalogIds() {
+    return SiteData.CATALOG.map((item) => item.id);
+  }
+
+  regionIds() {
+    return SiteData.REGIONS.map((r) => r.id);
+  }
+
+  findItem(id) {
+    return SiteData.CATALOG.find((item) => item.id === id) || null;
+  }
+
+  findRegion(id) {
+    return SiteData.REGIONS.find((r) => r.id === id) || null;
+  }
+
+  readPagePolicies() {
+    const sla = document.querySelector("#policy-sla")?.textContent.trim() || SiteData.POLICIES.sla;
+    const billing = document.querySelector("#policy-billing")?.textContent.trim() || SiteData.POLICIES.billing;
+    const exclusions = document.querySelector("#policy-exclusions")?.textContent.trim() || SiteData.POLICIES.exclusions;
+    return { sla, billing, exclusions };
+  }
+
+  computeTotals() {
+    let monthlyTotalUsd = 0;
+    let totalVramGb = 0;
+    let peakTokensPerSec = 0;
+    const plan = [];
+    for (const item of SiteData.CATALOG) {
+      const qty = this.cart.get(item.id) || 0;
+      if (qty > 0) {
+        const lineUsd = Number((item.monthlyUsd * qty).toFixed(2));
+        monthlyTotalUsd = Number((monthlyTotalUsd + lineUsd).toFixed(2));
+        totalVramGb += item.vramGb * qty;
+        peakTokensPerSec += item.maxTokensPerSec * qty;
+        plan.push({
+          id: item.id,
+          name: item.name,
+          tier: item.tier,
+          quantity: qty,
+          unitMonthlyUsd: item.monthlyUsd,
+          lineMonthlyUsd: lineUsd,
+          lineMonthlyFormatted: SiteData.formatUsd(lineUsd)
+        });
+      }
+    }
+    return {
+      plan,
+      monthlyTotalUsd,
+      monthlyTotalFormatted: SiteData.formatUsd(monthlyTotalUsd),
+      totalVramGb,
+      peakTokensPerSec
+    };
+  }
+
+  getState() {
+    const totals = this.computeTotals();
+    return {
+      version: this.version,
+      catalog: SiteData.CATALOG.map((item) => ({
+        ...item,
+        monthlyFormatted: SiteData.formatUsd(item.monthlyUsd)
+      })),
+      regions: SiteData.REGIONS.map((r) => ({ ...r })),
+      plan: totals.plan,
+      monthlyTotalUsd: totals.monthlyTotalUsd,
+      monthlyTotalFormatted: totals.monthlyTotalFormatted,
+      totalVramGb: totals.totalVramGb,
+      peakTokensPerSec: totals.peakTokensPerSec,
+      latestReservation: this.latestReservation ? { ...this.latestReservation } : null,
+      policies: this.readPagePolicies()
+    };
+  }
+
+  clearRefusal() {
+    const err = document.querySelector("#reservation-error");
+    if (err) {
+      err.textContent = "";
+      err.hidden = true;
+    }
+  }
+
+  showRefusal(message, field) {
+    const err = document.querySelector("#reservation-error");
+    if (err) {
+      err.textContent = message;
+      err.hidden = false;
+    }
+    if (["workspaceName", "contactEmail", "region"].includes(field)) {
+      const el = document.querySelector(`#field-${field}`);
+      if (el && typeof el.setCustomValidity === "function") {
+        el.setCustomValidity(message);
+      }
+    }
+  }
+
+  clearValidity() {
+    for (const id of ["workspaceName", "contactEmail", "region"]) {
+      const el = document.querySelector(`#field-${id}`);
+      if (el && typeof el.setCustomValidity === "function") {
+        el.setCustomValidity("");
+      }
+    }
+  }
+
+  addToPlan(id, quantity) {
+    const item = this.findItem(id);
+    if (!item) {
+      return { ok: false, reason: `Unknown workload SKU "${id}".`, field: "id" };
+    }
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 50) {
+      return { ok: false, reason: "Quantity must be an integer between 1 and 50.", field: "quantity" };
+    }
+    const next = (this.cart.get(id) || 0) + quantity;
+    if (next > 50) {
+      return { ok: false, reason: `Total quantity for ${item.name} cannot exceed 50.`, field: "quantity" };
+    }
+    this.cart.set(id, next);
+    this.version += 1;
+    this.clearRefusal();
+    this.renderCart();
+    return { ok: true, state: this.getState() };
+  }
+
+  setPlanQuantities(items) {
+    if (!Array.isArray(items) || items.length === 0) {
+      return { ok: false, reason: "Provide at least one workload entry to update.", field: "items" };
+    }
+    const updates = new Map();
+    for (const entry of items) {
+      if (!entry || typeof entry.id !== "string" || !this.findItem(entry.id)) {
+        return { ok: false, reason: `Unknown workload SKU "${entry?.id || ""}".`, field: "items" };
+      }
+      if (!Number.isInteger(entry.quantity) || entry.quantity < 0 || entry.quantity > 50) {
+        return { ok: false, reason: "Each quantity must be an integer between 0 and 50.", field: "items" };
+      }
+      updates.set(entry.id, entry.quantity);
+    }
+    for (const [id, qty] of updates.entries()) {
+      if (qty === 0) {
+        this.cart.delete(id);
+      } else {
+        this.cart.set(id, qty);
+      }
+    }
+    this.version += 1;
+    this.clearRefusal();
+    this.renderCart();
+    return { ok: true, state: this.getState() };
+  }
+
+  checkReservation(rawArgs) {
+    const args = rawArgs || {};
+    const totals = this.computeTotals();
+    if (totals.plan.length === 0) {
+      return {
+        ok: false,
+        reason: "Your capacity plan is empty. Add at least one GPU node or serverless pack first.",
+        field: "plan"
+      };
+    }
+    const workspaceName = typeof args.workspaceName === "string" ? args.workspaceName.trim() : "";
+    if (!workspaceName || workspaceName.length > 80) {
+      return {
+        ok: false,
+        reason: "Enter a workspace or project name (1 to 80 characters).",
+        field: "workspaceName"
+      };
+    }
+    const contactEmail = typeof args.contactEmail === "string" ? args.contactEmail.trim() : "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail) || contactEmail.length > 120) {
+      return {
+        ok: false,
+        reason: "Enter a valid contact email address.",
+        field: "contactEmail"
+      };
+    }
+    const regionObj = this.findRegion(args.region);
+    if (!regionObj) {
+      return {
+        ok: false,
+        reason: `Choose a supported region: ${SiteData.REGIONS.map((r) => r.id).join(", ")}.`,
+        field: "region"
+      };
+    }
+    if (!Number.isInteger(args.expectedVersion) || args.expectedVersion !== this.version) {
+      return {
+        ok: false,
+        reason: `Your plan changed (version ${this.version}). Read the latest plan before submitting.`,
+        field: "expectedVersion"
+      };
+    }
+    const itemsSummary = totals.plan
+      .map((line) => `${line.quantity}x ${line.name} (${line.lineMonthlyFormatted}/mo)`)
+      .join("; ");
+    return {
+      ok: true,
+      workspaceName,
+      contactEmail,
+      region: regionObj.id,
+      regionLabel: regionObj.label,
+      expectedVersion: this.version,
+      itemsSummary,
+      items: totals.plan,
+      monthlyTotalUsd: totals.monthlyTotalUsd,
+      monthlyTotalFormatted: totals.monthlyTotalFormatted,
+      totalVramGb: totals.totalVramGb,
+      peakTokensPerSec: totals.peakTokensPerSec
+    };
+  }
+
+  submitReservation(rawArgs) {
+    const check = this.checkReservation(rawArgs);
+    if (!check.ok) {
+      this.showRefusal(check.reason, check.field);
+      return check;
+    }
+    this.reservationCounter += 1;
+    const requestId = `INF-${String(1000 + this.reservationCounter)}`;
+    const reservationCode = `RSV-${String(this.reservationCounter).padStart(4, "0")}-${check.region.toUpperCase()}`;
+    this.latestReservation = {
+      requestId,
+      workspaceName: check.workspaceName,
+      contactEmail: check.contactEmail,
+      region: check.region,
+      regionLabel: check.regionLabel,
+      monthlyTotalUsd: check.monthlyTotalUsd,
+      monthlyTotalFormatted: check.monthlyTotalFormatted,
+      totalVramGb: check.totalVramGb,
+      peakTokensPerSec: check.peakTokensPerSec,
+      items: check.items,
+      versionSubmitted: this.version
+    };
+    this.reservationHistory = [{ ...this.latestReservation }, ...this.reservationHistory].slice(0, 5);
+    this.clearRefusal();
+    this.clearValidity();
+    this.renderReservation();
+    return {
+      ok: true,
+      receipt: { ...this.latestReservation },
+      sly_data: {
+        reservation_code: reservationCode
+      }
+    };
+  }
+
+  estimateWorkloadFit(rawArgs) {
+    const args = rawArgs || {};
+    const modelBillions = Number(args.modelBillions);
+    if (!Number.isFinite(modelBillions) || modelBillions < 1 || modelBillions > 1000) {
+      return { ok: false, reason: "Model size must be between 1 and 1000 billion parameters.", field: "modelBillions" };
+    }
+    const quantSpec = SiteData.QUANTIZATION_BYTES[args.quantization];
+    if (!quantSpec) {
+      return { ok: false, reason: "Quantization must be one of: fp8, bf16, int4.", field: "quantization" };
+    }
+    const monthlyTokensMillions = Number(args.monthlyTokensMillions);
+    if (!Number.isFinite(monthlyTokensMillions) || monthlyTokensMillions < 1 || monthlyTokensMillions > 10000) {
+      return { ok: false, reason: "Monthly volume must be between 1 and 10000 million tokens.", field: "monthlyTokensMillions" };
+    }
+
+    const requiredVramGb = Number((modelBillions * quantSpec.bytesPerParam * 1.2).toFixed(1));
+    const dedicatedOptions = [];
+    for (const sku of SiteData.CATALOG.filter((item) => item.tier === "gpu-node")) {
+      const nodesNeeded = Math.ceil(requiredVramGb / sku.vramGb);
+      const withinLimit = nodesNeeded <= 50;
+      const monthlyUsd = Number((sku.monthlyUsd * nodesNeeded).toFixed(2));
+      dedicatedOptions.push({
+        id: sku.id,
+        name: sku.name,
+        nodesNeeded,
+        withinPolicyLimit: withinLimit,
+        totalVramGb: sku.vramGb * nodesNeeded,
+        peakTokensPerSec: sku.maxTokensPerSec * nodesNeeded,
+        monthlyUsd,
+        monthlyFormatted: SiteData.formatUsd(monthlyUsd)
+      });
+    }
+    const validDedicated = dedicatedOptions.filter((opt) => opt.withinPolicyLimit);
+    validDedicated.sort((a, b) => a.monthlyUsd - b.monthlyUsd);
+    const recommendedDedicated = validDedicated[0] || null;
+
+    const packId = modelBillions <= 35 ? "api-qwen3-32b" : "api-nemotron-253b";
+    const packSku = this.findItem(packId);
+    const packsNeeded = Math.ceil(monthlyTokensMillions / 50);
+    const serverlessMonthlyUsd = Number((packSku.monthlyUsd * packsNeeded).toFixed(2));
+    const serverlessComparison = {
+      id: packSku.id,
+      name: packSku.name,
+      packsNeeded,
+      withinPolicyLimit: packsNeeded <= 50,
+      monthlyUsd: serverlessMonthlyUsd,
+      monthlyFormatted: SiteData.formatUsd(serverlessMonthlyUsd)
+    };
+
+    let lowerCostOption = "custom-quote-required";
+    let recommendedPlanItem = null;
+    if (recommendedDedicated && serverlessComparison.withinPolicyLimit) {
+      if (serverlessComparison.monthlyUsd <= recommendedDedicated.monthlyUsd) {
+        lowerCostOption = serverlessComparison.id;
+        recommendedPlanItem = {
+          id: serverlessComparison.id,
+          name: serverlessComparison.name,
+          quantity: serverlessComparison.packsNeeded
+        };
+      } else {
+        lowerCostOption = recommendedDedicated.id;
+        recommendedPlanItem = {
+          id: recommendedDedicated.id,
+          name: recommendedDedicated.name,
+          quantity: recommendedDedicated.nodesNeeded
+        };
+      }
+    } else if (recommendedDedicated) {
+      lowerCostOption = recommendedDedicated.id;
+      recommendedPlanItem = {
+        id: recommendedDedicated.id,
+        name: recommendedDedicated.name,
+        quantity: recommendedDedicated.nodesNeeded
+      };
+    } else if (serverlessComparison.withinPolicyLimit) {
+      lowerCostOption = serverlessComparison.id;
+      recommendedPlanItem = {
+        id: serverlessComparison.id,
+        name: serverlessComparison.name,
+        quantity: serverlessComparison.packsNeeded
+      };
+    }
+
+    const monthlySavingsUsd = (recommendedDedicated && serverlessComparison.withinPolicyLimit)
+      ? Number(Math.abs(recommendedDedicated.monthlyUsd - serverlessComparison.monthlyUsd).toFixed(2))
+      : null;
+    const breakEvenTokensMillions = recommendedDedicated
+      ? Math.ceil(recommendedDedicated.monthlyUsd / packSku.monthlyUsd) * 50
+      : null;
+
+    this.latestSizing = {
+      ok: true,
+      modelBillions,
+      quantization: args.quantization,
+      quantizationLabel: quantSpec.label,
+      monthlyTokensMillions,
+      requiredVramGb,
+      dedicatedOptions,
+      recommendedDedicated,
+      serverlessComparison,
+      lowerCostOption,
+      recommendedPlanItem,
+      monthlySavingsUsd,
+      monthlySavingsFormatted: monthlySavingsUsd !== null ? SiteData.formatUsd(monthlySavingsUsd) : null,
+      breakEvenTokensMillions
+    };
+    this.renderSizing();
+    return this.latestSizing;
+  }
+
+  static sanitizeMdCell(value) {
+    return String(value ?? "").replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|").trim();
+  }
+
+  buildQuoteMarkdown(reservation = this.latestReservation) {
+    if (!reservation) {
+      return "";
+    }
+    const policies = this.readPagePolicies();
+    const lines = [
+      `# InferDesk Capacity Quote ${InferDeskPage.sanitizeMdCell(reservation.requestId)}`,
+      "",
+      `- **Workspace:** ${InferDeskPage.sanitizeMdCell(reservation.workspaceName)}`,
+      `- **Contact:** ${InferDeskPage.sanitizeMdCell(reservation.contactEmail)}`,
+      `- **Region:** ${InferDeskPage.sanitizeMdCell(reservation.regionLabel)} (\`${InferDeskPage.sanitizeMdCell(reservation.region)}\`)`,
+      `- **Total VRAM:** ${reservation.totalVramGb} GB`,
+      `- **Est. Peak Throughput:** ${reservation.peakTokensPerSec} tok/s`,
+      `- **Estimated Monthly Total:** ${reservation.monthlyTotalFormatted}/mo`,
+      "",
+      "## Selected Workloads",
+      "| SKU | Qty | Unit Monthly | Line Monthly |",
+      "| --- | ---: | ---: | ---: |",
+      ...reservation.items.map(
+        (row) => `| ${InferDeskPage.sanitizeMdCell(row.name)} (\`${InferDeskPage.sanitizeMdCell(row.id)}\`) | ${row.quantity} | ${SiteData.formatUsd(row.unitMonthlyUsd)} | ${row.lineMonthlyFormatted} |`
+      ),
+      "",
+      "## Published Policies",
+      `- ${policies.sla}`,
+      `- ${policies.billing}`,
+      `- ${policies.exclusions}`
+    ];
+    return `${lines.join("\n")}\n`;
+  }
+
+  downloadLatestQuote() {
+    const md = this.buildQuoteMarkdown();
+    if (!md || typeof Blob === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      return false;
+    }
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const href = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = `${this.latestReservation.requestId.toLowerCase()}-quote.md`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(href);
+    return true;
+  }
+
+  bindEvents() {
+    const filterEl = document.querySelector("#tier-filter");
+    if (filterEl) {
+      filterEl.addEventListener("change", () => {
+        this.filterTier = filterEl.value;
+        this.renderCatalog();
+      });
+    }
+
+    const regionSelect = document.querySelector("#field-region");
+    if (regionSelect) {
+      regionSelect.replaceChildren();
+      for (const region of SiteData.REGIONS) {
+        regionSelect.append(new Option(region.label, region.id));
+      }
+    }
+
+    const form = document.querySelector("#reservation-form");
+    if (form) {
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        this.clearValidity();
+        const workspaceName = document.querySelector("#field-workspaceName")?.value || "";
+        const contactEmail = document.querySelector("#field-contactEmail")?.value || "";
+        const region = document.querySelector("#field-region")?.value || "";
+        const res = this.submitReservation({
+          workspaceName,
+          contactEmail,
+          region,
+          expectedVersion: this.version
+        });
+        if (!res.ok && res.field) {
+          const target = document.querySelector(`#field-${res.field}`);
+          target?.focus();
+          target?.reportValidity?.();
+        }
+      });
+    }
+
+    const clearBtn = document.querySelector("#clear-plan-btn");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        const items = [...this.cart.keys()].map((id) => ({ id, quantity: 0 }));
+        if (items.length > 0) {
+          this.setPlanQuantities(items);
+        }
+      });
+    }
+
+    const sizingForm = document.querySelector("#sizing-form");
+    if (sizingForm) {
+      sizingForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const modelBillions = document.querySelector("#calc-model-b")?.value;
+        const quantization = document.querySelector("#calc-quant")?.value || "fp8";
+        const monthlyTokensMillions = document.querySelector("#calc-tokens-m")?.value;
+        const res = this.estimateWorkloadFit({ modelBillions, quantization, monthlyTokensMillions });
+        if (!res.ok) {
+          const out = document.querySelector("#calc-output");
+          if (out) {
+            out.className = "calc-output calc-error";
+            out.textContent = res.reason;
+          }
+        }
+      });
+    }
+
+    const presets = [
+      ["#preset-32b", 32, "fp8", 100],
+      ["#preset-70b", 70, "fp8", 150],
+      ["#preset-253b", 253, "int4", 500]
+    ];
+    for (const [selector, modelB, quant, tokensM] of presets) {
+      const btn = document.querySelector(selector);
+      if (btn) {
+        btn.addEventListener("click", () => {
+          const modelInput = document.querySelector("#calc-model-b");
+          const quantInput = document.querySelector("#calc-quant");
+          const tokensInput = document.querySelector("#calc-tokens-m");
+          if (modelInput) modelInput.value = String(modelB);
+          if (quantInput) quantInput.value = quant;
+          if (tokensInput) tokensInput.value = String(tokensM);
+          this.estimateWorkloadFit({
+            modelBillions: modelB,
+            quantization: quant,
+            monthlyTokensMillions: tokensM
+          });
+        });
+      }
+    }
+
+    const exportBtn = document.querySelector("#export-quote-btn");
+    if (exportBtn) {
+      exportBtn.addEventListener("click", () => {
+        this.downloadLatestQuote();
+      });
+    }
+  }
+
+  renderAll() {
+    this.renderCatalog();
+    this.renderCart();
+    this.renderReservation();
+    this.renderSizing();
+  }
+
+  renderCatalog() {
+    const grid = document.querySelector("#catalog-grid");
+    if (!grid) return;
+    grid.replaceChildren();
+    const visible = SiteData.CATALOG.filter(
+      (item) => this.filterTier === "all" || item.tier === this.filterTier
+    );
+    for (const item of visible) {
+      const card = document.createElement("article");
+      card.className = "sku-card";
+      card.dataset.skuId = item.id;
+
+      const head = document.createElement("div");
+      head.className = "sku-card-head";
+
+      const title = document.createElement("h3");
+      title.textContent = item.name;
+      head.append(title);
+
+      const inPlanQty = this.cart.get(item.id) || 0;
+      if (inPlanQty > 0) {
+        const pill = document.createElement("span");
+        pill.className = "sku-in-plan";
+        pill.textContent = `In plan: ${inPlanQty}`;
+        head.append(pill);
+      }
+
+      const meta = document.createElement("p");
+      meta.className = "sku-meta";
+      meta.textContent = `${SiteData.formatUsd(item.monthlyUsd)} / ${item.billingUnit}`;
+
+      const specs = document.createElement("p");
+      specs.className = "sku-specs";
+      specs.textContent = `VRAM: ${item.vramGb} GB | Throughput: ~${item.maxTokensPerSec} tok/s`;
+
+      const notes = document.createElement("p");
+      notes.className = "sku-notes";
+      notes.textContent = item.notes;
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn-add";
+      btn.dataset.addId = item.id;
+      btn.textContent = "Add to plan";
+      btn.addEventListener("click", () => {
+        this.addToPlan(item.id, 1);
+      });
+
+      card.append(head, meta, specs, notes, btn);
+      grid.append(card);
+    }
+  }
+
+  renderCart() {
+    this.renderCatalog();
+    const list = document.querySelector("#plan-items");
+    const totalEl = document.querySelector("#plan-total");
+    const vramEl = document.querySelector("#plan-vram");
+    const tpsEl = document.querySelector("#plan-tps");
+    const verEl = document.querySelector("#plan-version");
+    const countEl = document.querySelector("#plan-count");
+    const totals = this.computeTotals();
+
+    if (totalEl) totalEl.textContent = totals.monthlyTotalFormatted;
+    if (vramEl) vramEl.textContent = `${totals.totalVramGb} GB`;
+    if (tpsEl) tpsEl.textContent = `${totals.peakTokensPerSec} tok/s`;
+    if (verEl) verEl.textContent = String(this.version);
+    if (countEl) {
+      const count = totals.plan.reduce((acc, row) => acc + row.quantity, 0);
+      countEl.textContent = String(count);
+    }
+
+    if (!list) return;
+    list.replaceChildren();
+    if (totals.plan.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "plan-empty";
+      empty.textContent = "No workloads selected yet. Add a GPU node or serverless pack from the catalog.";
+      list.append(empty);
+      return;
+    }
+
+    for (const row of totals.plan) {
+      const li = document.createElement("li");
+      li.className = "plan-row";
+      li.dataset.skuId = row.id;
+
+      const label = document.createElement("span");
+      label.className = "plan-row-name";
+      label.textContent = `${row.name} x${row.quantity} (${row.lineMonthlyFormatted}/mo)`;
+
+      const actions = document.createElement("div");
+      actions.className = "plan-row-actions";
+
+      const minusBtn = document.createElement("button");
+      minusBtn.type = "button";
+      minusBtn.textContent = "-";
+      minusBtn.setAttribute("aria-label", `Decrease ${row.name}`);
+      minusBtn.addEventListener("click", () => {
+        this.setPlanQuantities([{ id: row.id, quantity: row.quantity - 1 }]);
+      });
+
+      const plusBtn = document.createElement("button");
+      plusBtn.type = "button";
+      plusBtn.textContent = "+";
+      plusBtn.setAttribute("aria-label", `Increase ${row.name}`);
+      plusBtn.addEventListener("click", () => {
+        this.addToPlan(row.id, 1);
+      });
+
+      actions.append(minusBtn, plusBtn);
+      li.append(label, actions);
+      list.append(li);
+    }
+  }
+
+  renderSizing() {
+    const out = document.querySelector("#calc-output");
+    if (!out || !this.latestSizing) return;
+    const s = this.latestSizing;
+    out.className = "calc-output";
+    out.replaceChildren();
+
+    const p1 = document.createElement("p");
+    p1.textContent = `Estimated VRAM needed: ${s.requiredVramGb} GB (${s.modelBillions}B @ ${s.quantizationLabel}, incl. 20% KV-cache headroom).`;
+
+    const p2 = document.createElement("p");
+    if (s.recommendedDedicated) {
+      const r = s.recommendedDedicated;
+      p2.textContent = `Best dedicated fit: ${r.nodesNeeded}x ${r.name} (${r.totalVramGb} GB VRAM, ~${r.peakTokensPerSec} tok/s) at ${r.monthlyFormatted}/mo.`;
+    } else {
+      p2.textContent = "Dedicated GPU fit exceeds the 50-node single-SKU quote cap; contact engineering for custom bare-metal.";
+    }
+
+    const p3 = document.createElement("p");
+    const sv = s.serverlessComparison;
+    let p3Text = sv.withinPolicyLimit
+      ? `Serverless baseline (${s.monthlyTokensMillions}M tokens/mo): ${sv.packsNeeded}x ${sv.name} at ${sv.monthlyFormatted}/mo.`
+      : `Serverless ${sv.name} volume (${sv.packsNeeded} packs) exceeds the 50-pack single-SKU limit.`;
+    if (s.monthlySavingsFormatted && s.breakEvenTokensMillions !== null) {
+      p3Text += ` Estimated savings: ${s.monthlySavingsFormatted}/mo (dedicated beats serverless above ~${s.breakEvenTokensMillions}M tokens/mo).`;
+    }
+    p3.textContent = p3Text;
+
+    const tableWrap = document.createElement("div");
+    tableWrap.className = "table-wrap";
+    const table = document.createElement("table");
+    table.className = "sizing-table";
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const col of ["Option", "Qty", "Capacity", "Est. Monthly", "Fit"]) {
+      const th = document.createElement("th");
+      th.textContent = col;
+      headRow.append(th);
+    }
+    thead.append(headRow);
+    const tbody = document.createElement("tbody");
+
+    const rows = [
+      ...s.dedicatedOptions.map((opt) => ({
+        id: opt.id,
+        name: opt.name,
+        qty: `${opt.nodesNeeded} node(s)`,
+        cap: `${opt.totalVramGb} GB · ${opt.peakTokensPerSec} tok/s`,
+        monthly: opt.monthlyFormatted,
+        withinLimit: opt.withinPolicyLimit
+      })),
+      {
+        id: sv.id,
+        name: sv.name,
+        qty: `${sv.packsNeeded} pack(s)`,
+        cap: `${sv.packsNeeded * 50}M tok/mo`,
+        monthly: sv.monthlyFormatted,
+        withinLimit: sv.withinPolicyLimit
+      }
+    ];
+    for (const row of rows) {
+      const tr = document.createElement("tr");
+      const isBest = row.id === s.lowerCostOption;
+      if (isBest) tr.className = "is-best-row";
+      const statusText = !row.withinLimit ? ">50 cap" : (isBest ? "Best cost" : "Eligible");
+      for (const val of [row.name, row.qty, row.cap, row.monthly, statusText]) {
+        const td = document.createElement("td");
+        td.textContent = val;
+        tr.append(td);
+      }
+      tbody.append(tr);
+    }
+    table.append(thead, tbody);
+    tableWrap.append(table);
+
+    out.append(p1, p2, p3, tableWrap);
+
+    if (s.recommendedPlanItem) {
+      const item = s.recommendedPlanItem;
+      const applyBtn = document.createElement("button");
+      applyBtn.type = "button";
+      applyBtn.className = "btn-add calc-apply-btn";
+      applyBtn.textContent = `Add ${item.quantity}x ${item.name} to Plan`;
+      applyBtn.addEventListener("click", () => {
+        this.addToPlan(item.id, item.quantity);
+      });
+      out.append(applyBtn);
+    }
+  }
+
+  renderReservation() {
+    const out = document.querySelector("#reservation-status");
+    const exportBtn = document.querySelector("#export-quote-btn");
+    const historyEl = document.querySelector("#reservation-history");
+    if (exportBtn) {
+      exportBtn.hidden = !this.latestReservation;
+    }
+    if (out) {
+      if (!this.latestReservation) {
+        out.textContent = "No capacity reservation submitted yet.";
+      } else {
+        const r = this.latestReservation;
+        out.textContent = `Submitted ${r.requestId} for ${r.workspaceName} (${r.regionLabel}): ${r.monthlyTotalFormatted}/mo across ${r.items.length} workload SKU(s).`;
+      }
+    }
+    if (historyEl) {
+      historyEl.replaceChildren();
+      for (const item of this.reservationHistory) {
+        const li = document.createElement("li");
+        li.className = "plan-row";
+        li.textContent = `${item.requestId} — ${item.workspaceName} (${item.region}): ${item.monthlyTotalFormatted}/mo`;
+        historyEl.append(li);
+      }
+    }
+  }
+}
+
+export class App {
+  static page = new InferDeskPage();
+}

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>InferDesk — Open Agentic AI Compute &amp; Inference Quote Desk</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d4ed8'/%3E%3Cpath d='M9 22V10h4.5c3 0 4.5 1.5 4.5 3.8 0 2.4-1.5 3.8-4.5 3.8H12V22H9zm3-6.7h1.4c1.2 0 1.8-.5 1.8-1.5s-.6-1.5-1.8-1.5H12v3z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="agent-manifest" href="./agent-manifest.json">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./script.js"></script>
+  <script type="module" src="./site.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <div class="brand-row">
+        <div>
+          <p class="eyebrow">Open Agentic Web MVP Profile 0.3</p>
+          <h1>InferDesk Compute &amp; Inference Desk</h1>
+        </div>
+        <div class="plan-badge" aria-live="polite">
+          <span>Plan Items: <strong id="plan-count">0</strong></span>
+          <span>Est. Monthly: <strong id="plan-total">$0.00</strong></span>
+        </div>
+      </div>
+      <p class="lede">Compare dedicated GPU nodes and serverless open-weight token packs, size monthly inference budgets, or ask the browser-side BYOK assistant to build and submit a capacity quote.</p>
+    </div>
+  </header>
+
+  <main class="wrap layout">
+    <section aria-labelledby="catalog-heading" class="panel">
+      <div class="panel-head">
+        <h2 id="catalog-heading">Compute &amp; Token Catalog</h2>
+        <label class="filter-label" for="tier-filter">
+          Tier
+          <select id="tier-filter">
+            <option value="all">All tiers</option>
+            <option value="gpu-node">Dedicated GPU Nodes</option>
+            <option value="serverless-api">Serverless Token Packs</option>
+          </select>
+        </label>
+      </div>
+      <div id="catalog-grid" class="catalog-grid"></div>
+
+      <section aria-labelledby="sizing-heading" class="sizing-box">
+        <div class="panel-head">
+          <h2 id="sizing-heading">Workload Sizing Estimator</h2>
+          <span class="sizing-hint">20% KV-cache headroom included</span>
+        </div>
+        <div id="sizing-presets" class="sizing-presets" role="group" aria-label="Sample workload presets">
+          <span class="presets-label">Presets:</span>
+          <button type="button" id="preset-32b" class="btn-preset">32B FP8 · 100M</button>
+          <button type="button" id="preset-70b" class="btn-preset">70B FP8 · 150M</button>
+          <button type="button" id="preset-253b" class="btn-preset">253B INT4 · 500M</button>
+        </div>
+        <form id="sizing-form" class="sizing-grid" novalidate>
+          <div>
+            <label for="calc-model-b">Model Size (B params)</label>
+            <input id="calc-model-b" name="modelBillions" type="number" min="1" max="1000" step="1" value="32">
+          </div>
+          <div>
+            <label for="calc-quant">Quantization</label>
+            <select id="calc-quant" name="quantization">
+              <option value="fp8">FP8 (8-bit)</option>
+              <option value="bf16">BF16 (16-bit)</option>
+              <option value="int4">INT4 (4-bit)</option>
+            </select>
+          </div>
+          <div>
+            <label for="calc-tokens-m">Monthly Volume (M tokens)</label>
+            <input id="calc-tokens-m" name="monthlyTokensMillions" type="number" min="1" max="10000" step="10" value="100">
+          </div>
+          <div class="sizing-action">
+            <button type="submit" id="calc-run-btn" class="btn-secondary">Estimate Fit &amp; Cost</button>
+          </div>
+        </form>
+        <div id="calc-output" class="calc-output" aria-live="polite">Enter model size, quantization, and monthly token volume to compare dedicated GPU nodes vs serverless packs.</div>
+      </section>
+    </section>
+
+    <aside class="sidebar">
+      <section aria-labelledby="plan-heading" class="panel">
+        <div class="panel-head">
+          <h2 id="plan-heading">Capacity Plan</h2>
+          <button type="button" id="clear-plan-btn" class="btn-secondary">Clear plan</button>
+        </div>
+        <dl class="metrics-grid">
+          <div><dt>Total VRAM</dt><dd id="plan-vram">0 GB</dd></div>
+          <div><dt>Est. Peak Throughput</dt><dd id="plan-tps">0 tok/s</dd></div>
+          <div><dt>Plan Version</dt><dd id="plan-version">0</dd></div>
+        </dl>
+        <ul id="plan-items" class="plan-list"></ul>
+      </section>
+
+      <section aria-labelledby="reserve-heading" class="panel">
+        <h2 id="reserve-heading">Submit Capacity Request</h2>
+        <form id="reservation-form" novalidate>
+          <label for="field-workspaceName">Workspace / Project Name</label>
+          <input id="field-workspaceName" name="workspaceName" type="text" maxlength="80" placeholder="Acme Evaluation Cluster" required>
+
+          <label for="field-contactEmail">Technical Contact Email</label>
+          <input id="field-contactEmail" name="contactEmail" type="email" maxlength="120" placeholder="infra@example.com" required>
+
+          <label for="field-region">Target Region</label>
+          <select id="field-region" name="region"></select>
+
+          <p id="reservation-error" class="error-banner" role="alert" hidden></p>
+          <button type="submit" class="btn-primary">Request Capacity Quote</button>
+        </form>
+        <p id="reservation-status" class="status-box" role="status">No capacity reservation submitted yet.</p>
+        <button type="button" id="export-quote-btn" class="btn-secondary export-btn" hidden>Download Quote (.md)</button>
+        <ul id="reservation-history" class="plan-list history-list"></ul>
+      </section>
+
+      <section aria-labelledby="policy-heading" class="panel policies">
+        <h2 id="policy-heading">Published Policies &amp; Limits</h2>
+        <p id="policy-sla">SLA &amp; Provisioning: Dedicated GPU nodes carry a 99.9% uptime SLA and provision within 24 business hours across US East, EU Central, and Singapore.</p>
+        <p id="policy-billing">Billing Basis: All monthly estimates assume 730 hours/month for dedicated GPUs and non-rollover monthly token allowances; no payment is collected on this quote desk.</p>
+        <p id="policy-exclusions">Not Supported Here: Live credit-card checkout, custom bare-metal quotes above 50 units per SKU, multi-region split reservations in one request, and editing or cancelling submitted quotes online.</p>
+      </section>
+    </aside>
+  </main>
+
+  <div class="wrap">
+    <section id="assistant" class="assistant" aria-labelledby="assistant-heading">
+      <h2 id="assistant-heading">Ask InferDesk</h2>
+      <p>Ask about GPU/serverless pricing, VRAM, SLA policies, build a capacity plan, or submit a confirmed capacity reservation request using your own LLM API key.</p>
+      <p class="assistant-note">Your messages and this page's catalog/plan data go to the LLM provider you choose in the settings below. You confirm capacity reservation submissions before they happen.</p>
+      <p id="assistant-status" role="status">Connecting the assistant… If this message stays, the assistant could not load. You can still use the page directly.</p>
+      <div id="agent-app">
+        <div data-ns-slot="header"></div>
+        <div class="assistant-panels">
+          <div data-ns-slot="chat"></div>
+          <div data-ns-slot="agents"></div>
+        </div>
+        <div data-ns-slot="settings"></div>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

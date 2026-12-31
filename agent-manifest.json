@@ -1,0 +1,82 @@
+{
+  "brand": "InferDesk Assistant",
+  "networks": [
+    {
+      "name": "infer_desk",
+      "front_man": "infer_desk_assistant",
+      "hocon": "./infer_desk.network.json",
+      "description": "Compare GPU nodes and serverless token packs, build a monthly capacity plan, and submit a capacity quote request.",
+      "tags": [
+        "agentified-website",
+        "compute",
+        "ai-infrastructure"
+      ],
+      "sample_queries": [
+        "Which dedicated GPU nodes have at least 80 GB VRAM and what do they cost per month?",
+        "Estimate VRAM and compare dedicated GPUs vs serverless packs for a 70B fp8 model at 150M tokens/month.",
+        "Add one L40S node and two Qwen3-32B packs to my capacity plan.",
+        "Submit a capacity quote request in us-east for Acme Eval using infra@example.com.",
+        "Can I pay by credit card now or cancel an earlier quote online?"
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1"
+  },
+  "allowed_peers": [],
+  "peer_policy": {
+    "mode": "closed",
+    "deny_origins": [],
+    "note": "Local agents and page-local actions only."
+  },
+  "agent_mcp": {
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "network": "infer_desk",
+    "front_man": "infer_desk_assistant",
+    "available": false,
+    "reason": "This is a static bundle; a public MCP facade requires an application host."
+  },
+  "theme": {
+    "primary": "#1d4ed8"
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "infer_desk",
+        "front_man": "infer_desk_assistant",
+        "aliases": [
+          "infer_desk",
+          "infer_desk_assistant"
+        ],
+        "url": "infer_desk"
+      }
+    ],
+    "imports": [],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": true,
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false
+  },
+  "actions": {
+    "version": 1,
+    "module": "./site-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": [
+      "get_site_state",
+      "estimate_workload_fit",
+      "add_to_plan",
+      "set_plan_quantities",
+      "submit_reservation"
+    ]
+  }
+}
