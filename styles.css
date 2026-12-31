@@ -163,7 +163,7 @@ button {
 .export-btn { flex: 1 1 140px; }
 .history-list { margin-top: 10px; }
 .history-actions { display: flex; gap: 4px; flex-shrink: 0; }
-.history-export-btn { padding: 4px 9px; font-size: 12px; flex-shrink: 0; }
+.history-export-btn, .history-reload-btn { padding: 4px 9px; font-size: 12px; flex-shrink: 0; }
 .sizing-box { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border); }
 .sizing-hint { font-size: 12px; color: var(--muted); font-weight: 600; }
 .sizing-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
@@ -189,6 +189,7 @@ button {
 .sizing-table th, .sizing-table td { padding: 7px 8px; text-align: left; border-bottom: 1px solid var(--border); }
 .sizing-table th { background: #f1f5f9; font-weight: 700; color: var(--muted); }
 .sizing-table tr.is-best-row { background: #eff6ff; font-weight: 600; }
+.table-use-btn { padding: 4px 8px; font-size: 12px; white-space: nowrap; }
 .calc-apply-btn { margin-top: 10px; margin-right: 8px; font-size: 13px; }
 .policies p { font-size: 13px; color: var(--muted); margin: 0 0 8px; }
 .policies p:last-child { margin-bottom: 0; }

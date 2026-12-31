@@ -628,9 +628,11 @@ class AgentifiedSiteTest {
     const histActions = histRows[0].children[1];
     assert.equal(histActions.tag, "div");
     assert.equal(histActions.children[0].tag, "button");
-    assert.equal(histActions.children[0].textContent, ".md");
+    assert.equal(histActions.children[0].textContent, "Reload");
     assert.equal(histActions.children[1].tag, "button");
-    assert.equal(histActions.children[1].textContent, ".json");
+    assert.equal(histActions.children[1].textContent, ".md");
+    assert.equal(histActions.children[2].tag, "button");
+    assert.equal(histActions.children[2].textContent, ".json");
   }
 
   static async testEstimateWorkloadFitRunsAsReadTool(t) {
@@ -793,11 +795,26 @@ class AgentifiedSiteTest {
     assert.equal(l40sHigh.nodesNeeded, 7);
     assert.equal(l40sHigh.bottleneck, "throughput");
     assert.equal(l40sHigh.effectiveUsdPer1MTokens, 2.76);
+    assert.ok(l40sHigh.vramUtilPct > 0 && l40sHigh.vramUtilPct <= 100);
+    assert.ok(l40sHigh.throughputUtilPct > 90 && l40sHigh.throughputUtilPct <= 100);
     assert.equal(highTps.serverlessComparison.effectiveUsdPer1MTokens, 0.36);
 
     // Verify joint VRAM + Throughput fit banner detects throughput shortfall even when VRAM is met
     await App.page.setPlanQuantities([{ id: "gpu-mi300x-node", quantity: 1 }]);
     assert.match(fitBanner.textContent, /Throughput Shortfall: 230 \/ 761 tok\/s required.*VRAM OK/);
+
+    // Verify per-row "Use" button in sizing table switches the plan to any eligible dedicated option
+    const sizingTable = document.getElementById("calc-output").children
+      .find((el) => el.className === "table-wrap")
+      .children[0];
+    const h100Row = sizingTable.children[1].children[0];
+    const h100UseBtn = h100Row.children[6].children[0];
+    assert.equal(h100UseBtn.textContent, "Use");
+    h100UseBtn.dispatch("click");
+    const h100Plan = App.page.getState().plan;
+    assert.equal(h100Plan.length, 1);
+    assert.equal(h100Plan[0].id, "gpu-h100-node");
+    assert.equal(h100Plan[0].quantity, 5);
 
     // Verify one-click "Replace Plan with ..." swaps existing SKUs cleanly
     const outChildren = document.getElementById("calc-output").children;
@@ -891,15 +908,28 @@ class AgentifiedSiteTest {
     const snapJson = JSON.parse(App.page.buildQuoteJson(snapRes.receipt));
     assert.equal(snapJson.sizingBasis.modelBillions, 70);
     assert.equal(snapJson.sizingBasis.contextLengthK, 128);
+    assert.equal(snapJson.dedicatedMonthlyUsd, snapRes.receipt.dedicatedMonthlyUsd);
+    assert.equal(snapJson.serverlessMonthlyUsd, snapRes.receipt.serverlessMonthlyUsd);
     const snapMd = App.page.buildQuoteMarkdown(snapRes.receipt);
     assert.ok(snapMd.includes("70B FP8 (8-bit) @ 128k"));
+    assert.ok(snapMd.includes("- **Spend Breakdown:** Dedicated GPUs"));
 
-    // Verify history list renders both .md and .json re-export buttons
+    // Verify history list renders Reload, .md, and .json buttons and Reload restores plan + form fields
     const histRow = document.getElementById("reservation-history").children[0];
     const histButtons = histRow.children[1].children;
-    assert.equal(histButtons[0].textContent, ".md");
-    assert.equal(histButtons[1].textContent, ".json");
-    assert.match(histButtons[1].getAttribute("aria-label"), /Download JSON quote INF-/);
+    assert.equal(histButtons[0].textContent, "Reload");
+    assert.equal(histButtons[1].textContent, ".md");
+    assert.equal(histButtons[2].textContent, ".json");
+    assert.match(histButtons[2].getAttribute("aria-label"), /Download JSON quote INF-/);
+    await App.page.setPlanQuantities([
+      ...App.page.getState().plan.map((row) => ({ id: row.id, quantity: 0 })),
+      { id: "api-embed-bge-m3", quantity: 1 }
+    ]);
+    document.getElementById("field-workspaceName").value = "Other";
+    histButtons[0].dispatch("click");
+    assert.equal(document.getElementById("field-workspaceName").value, "Snapshot Eval");
+    assert.equal(App.page.getState().plan.some((row) => row.id === "api-embed-bge-m3"), false);
+    assert.equal(App.page.getState().plan.some((row) => row.id === "gpu-l40s-node" && row.quantity === 2), true);
 
     // Verify copyLatestQuote handles rejected clipboard promises without throwing
     const prevNavigator = globalThis.navigator;

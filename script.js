@@ -183,6 +183,14 @@ class InferDeskPage {
     return { ok: true, state: this.getState() };
   }
 
+  replacePlanWith(id, quantity) {
+    const updates = [...this.cart.keys()]
+      .filter((existingId) => existingId !== id)
+      .map((existingId) => ({ id: existingId, quantity: 0 }));
+    updates.push({ id, quantity });
+    return this.setPlanQuantities(updates);
+  }
+
   static UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/;
 
   checkReservation(rawArgs) {
@@ -240,6 +248,8 @@ class InferDeskPage {
       items: totals.plan,
       monthlyTotalUsd: totals.monthlyTotalUsd,
       monthlyTotalFormatted: totals.monthlyTotalFormatted,
+      dedicatedMonthlyUsd: totals.dedicatedMonthlyUsd,
+      serverlessMonthlyUsd: totals.serverlessMonthlyUsd,
       totalVramGb: totals.totalVramGb,
       peakTokensPerSec: totals.peakTokensPerSec
     };
@@ -262,6 +272,8 @@ class InferDeskPage {
       regionLabel: check.regionLabel,
       monthlyTotalUsd: check.monthlyTotalUsd,
       monthlyTotalFormatted: check.monthlyTotalFormatted,
+      dedicatedMonthlyUsd: check.dedicatedMonthlyUsd,
+      serverlessMonthlyUsd: check.serverlessMonthlyUsd,
       totalVramGb: check.totalVramGb,
       peakTokensPerSec: check.peakTokensPerSec,
       items: check.items,
@@ -310,6 +322,33 @@ class InferDeskPage {
       .trim();
   }
 
+  resolveSpendBreakdown(reservation) {
+    if (
+      Number.isFinite(Number(reservation.dedicatedMonthlyUsd))
+      && Number.isFinite(Number(reservation.serverlessMonthlyUsd))
+    ) {
+      return {
+        dedicatedMonthlyUsd: Number(Number(reservation.dedicatedMonthlyUsd).toFixed(2)),
+        serverlessMonthlyUsd: Number(Number(reservation.serverlessMonthlyUsd).toFixed(2))
+      };
+    }
+    let dedicatedMonthlyUsd = 0;
+    let serverlessMonthlyUsd = 0;
+    for (const row of reservation.items || []) {
+      const sku = this.findItem(row.id);
+      const tier = row.tier || sku?.tier;
+      const lineUsd = Number.isFinite(Number(row.lineMonthlyUsd))
+        ? Number(row.lineMonthlyUsd)
+        : Number((Number(row.unitMonthlyUsd || sku?.monthlyUsd || 0) * Number(row.quantity || 0)).toFixed(2));
+      if (tier === "gpu-node") {
+        dedicatedMonthlyUsd = Number((dedicatedMonthlyUsd + lineUsd).toFixed(2));
+      } else {
+        serverlessMonthlyUsd = Number((serverlessMonthlyUsd + lineUsd).toFixed(2));
+      }
+    }
+    return { dedicatedMonthlyUsd, serverlessMonthlyUsd };
+  }
+
   buildQuoteMarkdown(reservation = this.latestReservation) {
     if (!reservation) {
       return "";
@@ -318,6 +357,7 @@ class InferDeskPage {
     const annualRunRate = Number.isFinite(Number(reservation.monthlyTotalUsd))
       ? SiteData.formatUsd(Number(reservation.monthlyTotalUsd) * 12)
       : null;
+    const spend = this.resolveSpendBreakdown(reservation);
     const sizing = reservation.sizingBasis !== undefined ? reservation.sizingBasis : this.latestSizing;
     const lines = [
       `# InferDesk Capacity Quote ${InferDeskPage.sanitizeMdCell(reservation.requestId)}`,
@@ -328,6 +368,7 @@ class InferDeskPage {
       `- **Total VRAM:** ${reservation.totalVramGb} GB`,
       `- **Est. Peak Throughput:** ${reservation.peakTokensPerSec} tok/s`,
       `- **Estimated Monthly Total:** ${reservation.monthlyTotalFormatted}/mo`,
+      `- **Spend Breakdown:** Dedicated GPUs ${SiteData.formatUsd(spend.dedicatedMonthlyUsd)}/mo · Serverless ${SiteData.formatUsd(spend.serverlessMonthlyUsd)}/mo`,
       ...(annualRunRate ? [`- **Estimated Annual Run Rate:** ${annualRunRate}/yr`] : []),
       ...(sizing ? [`- **Active Sizing Basis:** ${sizing.modelBillions}B ${sizing.quantizationLabel} @ ${sizing.contextLengthK}k (${sizing.requiredVramGb} GB VRAM, ${sizing.requiredSustainedTokPerSec} tok/s sustained)`] : []),
       "",
@@ -352,6 +393,7 @@ class InferDeskPage {
     }
     const policies = this.readPagePolicies();
     const sizing = reservation.sizingBasis !== undefined ? reservation.sizingBasis : this.latestSizing;
+    const spend = this.resolveSpendBreakdown(reservation);
     const payload = {
       schema: "inferdesk-quote/v1",
       requestId: reservation.requestId,
@@ -362,12 +404,49 @@ class InferDeskPage {
       totalVramGb: reservation.totalVramGb,
       peakTokensPerSec: reservation.peakTokensPerSec,
       monthlyTotalUsd: reservation.monthlyTotalUsd,
+      dedicatedMonthlyUsd: spend.dedicatedMonthlyUsd,
+      serverlessMonthlyUsd: spend.serverlessMonthlyUsd,
       annualRunRateUsd: Number((reservation.monthlyTotalUsd * 12).toFixed(2)),
       sizingBasis: sizing ? { ...sizing } : null,
       items: reservation.items.map((row) => ({ ...row })),
       policies
     };
     return `${JSON.stringify(payload, null, 2)}\n`;
+  }
+
+  reloadReservation(reservation) {
+    if (!reservation || !Array.isArray(reservation.items)) {
+      return { ok: false, reason: "Quote has no workload items to reload." };
+    }
+    const targetIds = new Set();
+    const updates = [];
+    for (const row of reservation.items) {
+      if (row && this.findItem(row.id) && Number.isInteger(row.quantity) && row.quantity >= 1 && row.quantity <= 50) {
+        targetIds.add(row.id);
+        updates.push({ id: row.id, quantity: row.quantity });
+      }
+    }
+    for (const existingId of this.cart.keys()) {
+      if (!targetIds.has(existingId)) {
+        updates.push({ id: existingId, quantity: 0 });
+      }
+    }
+    if (updates.length === 0) {
+      return { ok: false, reason: "No matching workloads found in quote." };
+    }
+    const res = this.setPlanQuantities(updates);
+    if (!res.ok) {
+      return res;
+    }
+    const wsEl = document.querySelector("#field-workspaceName");
+    const emailEl = document.querySelector("#field-contactEmail");
+    const regionEl = document.querySelector("#field-region");
+    if (wsEl && typeof reservation.workspaceName === "string") wsEl.value = reservation.workspaceName;
+    if (emailEl && typeof reservation.contactEmail === "string") emailEl.value = reservation.contactEmail;
+    if (regionEl && this.findRegion(reservation.region)) regionEl.value = reservation.region;
+    this.clearValidity();
+    this.clearRefusal();
+    return res;
   }
 
   static triggerDownload(filename, content, mimeType) {
@@ -754,7 +833,7 @@ class InferDeskPage {
     table.className = "sizing-table";
     const thead = document.createElement("thead");
     const headRow = document.createElement("tr");
-    for (const col of ["Option", "Qty", "Capacity", "Est. Monthly", "$/1M tok", "Fit"]) {
+    for (const col of ["Option", "Qty", "Capacity", "Est. Monthly", "$/1M tok", "Fit", "Action"]) {
       const th = document.createElement("th");
       th.textContent = col;
       headRow.append(th);
@@ -766,8 +845,9 @@ class InferDeskPage {
       ...s.dedicatedOptions.map((opt) => ({
         id: opt.id,
         name: opt.name,
+        count: opt.nodesNeeded,
         qty: `${opt.nodesNeeded} node(s)`,
-        cap: `${opt.totalVramGb} GB · ${opt.peakTokensPerSec} tok/s`,
+        cap: `${opt.totalVramGb} GB (${opt.vramUtilPct}%) · ${opt.peakTokensPerSec} tok/s (${opt.throughputUtilPct}%)`,
         monthly: opt.monthlyFormatted,
         per1M: SiteData.formatUsd(opt.effectiveUsdPer1MTokens),
         withinLimit: opt.withinPolicyLimit,
@@ -776,6 +856,7 @@ class InferDeskPage {
       {
         id: sv.id,
         name: sv.name,
+        count: sv.packsNeeded,
         qty: `${sv.packsNeeded} pack(s)`,
         cap: `${sv.packsNeeded * 50}M tok/mo`,
         monthly: sv.monthlyFormatted,
@@ -794,6 +875,21 @@ class InferDeskPage {
         td.textContent = val;
         tr.append(td);
       }
+      const actionTd = document.createElement("td");
+      if (row.withinLimit) {
+        const useBtn = document.createElement("button");
+        useBtn.type = "button";
+        useBtn.className = "btn-secondary table-use-btn";
+        useBtn.textContent = "Use";
+        useBtn.setAttribute("aria-label", `Use ${row.count}x ${row.name}`);
+        useBtn.addEventListener("click", () => {
+          this.replacePlanWith(row.id, row.count);
+        });
+        actionTd.append(useBtn);
+      } else {
+        actionTd.textContent = "—";
+      }
+      tr.append(actionTd);
       tbody.append(tr);
     }
     table.append(thead, tbody);
@@ -808,11 +904,7 @@ class InferDeskPage {
       replaceBtn.className = "btn-secondary calc-apply-btn";
       replaceBtn.textContent = `Replace Plan with ${item.quantity}x ${item.name}`;
       replaceBtn.addEventListener("click", () => {
-        const updates = [...this.cart.keys()]
-          .filter((id) => id !== item.id)
-          .map((id) => ({ id, quantity: 0 }));
-        updates.push({ id: item.id, quantity: item.quantity });
-        this.setPlanQuantities(updates);
+        this.replacePlanWith(item.id, item.quantity);
       });
 
       const applyBtn = document.createElement("button");
@@ -859,6 +951,14 @@ class InferDeskPage {
         summary.textContent = `${item.requestId} — ${item.workspaceName} (${item.region}): ${item.monthlyTotalFormatted}/mo`;
         const actions = document.createElement("div");
         actions.className = "history-actions";
+        const reloadBtn = document.createElement("button");
+        reloadBtn.type = "button";
+        reloadBtn.className = "btn-secondary history-reload-btn";
+        reloadBtn.textContent = "Reload";
+        reloadBtn.setAttribute("aria-label", `Reload quote ${item.requestId}`);
+        reloadBtn.addEventListener("click", () => {
+          this.reloadReservation(item);
+        });
         const dlBtn = document.createElement("button");
         dlBtn.type = "button";
         dlBtn.className = "btn-secondary history-export-btn";
@@ -875,7 +975,7 @@ class InferDeskPage {
         dlJsonBtn.addEventListener("click", () => {
           this.downloadLatestQuoteJson(item);
         });
-        actions.append(dlBtn, dlJsonBtn);
+        actions.append(reloadBtn, dlBtn, dlJsonBtn);
         li.append(summary, actions);
         historyEl.append(li);
       }

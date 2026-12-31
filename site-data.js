@@ -162,6 +162,10 @@ export class SiteData {
         ? "throughput"
         : (vramNodesNeeded > throughputNodesNeeded ? "vram" : "balanced");
       const withinLimit = nodesNeeded <= 50;
+      const totalVramGb = sku.vramGb * nodesNeeded;
+      const peakTokensPerSec = sku.maxTokensPerSec * nodesNeeded;
+      const vramUtilPct = Number(((requiredVramGb / totalVramGb) * 100).toFixed(1));
+      const throughputUtilPct = Number(((requiredSustainedTokPerSec / peakTokensPerSec) * 100).toFixed(1));
       const monthlyUsd = Number((sku.monthlyUsd * nodesNeeded).toFixed(2));
       dedicatedOptions.push({
         id: sku.id,
@@ -171,8 +175,10 @@ export class SiteData {
         throughputNodesNeeded,
         bottleneck,
         withinPolicyLimit: withinLimit,
-        totalVramGb: sku.vramGb * nodesNeeded,
-        peakTokensPerSec: sku.maxTokensPerSec * nodesNeeded,
+        totalVramGb,
+        peakTokensPerSec,
+        vramUtilPct,
+        throughputUtilPct,
         monthlyUsd,
         monthlyFormatted: SiteData.formatUsd(monthlyUsd)
       });
