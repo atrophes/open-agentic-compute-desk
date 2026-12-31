@@ -633,6 +633,9 @@ class AgentifiedSiteTest {
     assert.equal(histActions.children[1].textContent, ".md");
     assert.equal(histActions.children[2].tag, "button");
     assert.equal(histActions.children[2].textContent, ".json");
+    assert.equal(histActions.children[3].textContent, ".csv");
+    assert.equal(document.getElementById("export-csv-btn").hidden, false);
+    assert.equal(document.getElementById("clear-plan-btn").disabled, false);
   }
 
   static async testEstimateWorkloadFitRunsAsReadTool(t) {
@@ -691,7 +694,12 @@ class AgentifiedSiteTest {
     assert.equal(fit70b.ok, true);
     assert.equal(fit70b.lowerCostOption, "api-nemotron-253b");
     assert.equal(fit70b.monthlySavingsUsd, 1381.8);
-    assert.equal(fit70b.breakEvenTokensMillions, 1250);
+    assert.equal(fit70b.vramBreakEvenTokensMillions, 1250);
+    assert.equal(fit70b.breakEvenTokensMillions, null);
+    assert.match(
+      document.getElementById("calc-output").children[2].textContent,
+      /fixed-cluster VRAM crossover without throughput scaling: ~1250M tokens\/mo/
+    );
     assert.deepEqual(fit70b.recommendedPlanItem, {
       id: "api-nemotron-253b",
       name: "Serverless Nemotron-Ultra-253B Pack (50M tokens/mo)",
@@ -749,6 +757,7 @@ class AgentifiedSiteTest {
     assert.equal(removeBtn.textContent, "×");
     removeBtn.dispatch("click");
     assert.equal(App.page.getState().plan.some((entry) => entry.id === "gpu-mi300x-node"), false);
+    assert.equal(document.getElementById("clear-plan-btn").disabled, true);
 
     const badCtx = App.page.estimateWorkloadFit({
       modelBillions: 70,
@@ -859,6 +868,8 @@ class AgentifiedSiteTest {
     const l40sCard = grid.children.find((card) => card.dataset.skuId === "gpu-l40s-node");
     const head = l40sCard.children[0];
     assert.equal(head.children[1].textContent, "In plan: 2");
+    const mi300xCard = grid.children.find((card) => card.dataset.skuId === "gpu-mi300x-node");
+    assert.ok(mi300xCard.children.some((node) => node.className?.includes("sku-fit-pill")));
 
     const bidiBad = App.page.checkReservation({
       workspaceName: "Acme\u202eEval",
@@ -914,13 +925,33 @@ class AgentifiedSiteTest {
     assert.ok(snapMd.includes("70B FP8 (8-bit) @ 128k"));
     assert.ok(snapMd.includes("- **Spend Breakdown:** Dedicated GPUs"));
 
-    // Verify history list renders Reload, .md, and .json buttons and Reload restores plan + form fields
+    const quoteCsv = App.page.buildQuoteCsv({
+      requestId: "INF-9999",
+      workspaceName: "=CMD('calc')",
+      contactEmail: "+sec@example.com",
+      region: "us-east",
+      regionLabel: "US East (Virginia)",
+      totalVramGb: 48,
+      peakTokensPerSec: 115,
+      monthlyTotalUsd: 788.4,
+      monthlyTotalFormatted: "$788.40",
+      items: [{ id: "gpu-l40s-node", name: "-L40S, \"Node\"", quantity: 1, unitMonthlyUsd: 788.4, lineMonthlyUsd: 788.4, lineMonthlyFormatted: "$788.40" }]
+    });
+    assert.ok(quoteCsv.includes("meta,workspace_name,'=CMD('calc')"));
+    assert.ok(quoteCsv.includes("meta,contact_email,+sec@example.com") === false);
+    assert.ok(quoteCsv.includes("'+sec@example.com"));
+    assert.ok(quoteCsv.includes("\"' -L40S") === false && quoteCsv.includes("\"'-L40S, \"\"Node\"\"\""));
+    assert.ok(!quoteCsv.includes("RSV-"), "Quote CSV must never leak private sly_data.reservation_code.");
+
+    // Verify history list renders Reload, .md, .json, and .csv buttons and Reload restores plan + form fields
     const histRow = document.getElementById("reservation-history").children[0];
     const histButtons = histRow.children[1].children;
     assert.equal(histButtons[0].textContent, "Reload");
     assert.equal(histButtons[1].textContent, ".md");
     assert.equal(histButtons[2].textContent, ".json");
+    assert.equal(histButtons[3].textContent, ".csv");
     assert.match(histButtons[2].getAttribute("aria-label"), /Download JSON quote INF-/);
+    assert.match(histButtons[3].getAttribute("aria-label"), /Download CSV quote INF-/);
     await App.page.setPlanQuantities([
       ...App.page.getState().plan.map((row) => ({ id: row.id, quantity: 0 })),
       { id: "api-embed-bge-m3", quantity: 1 }

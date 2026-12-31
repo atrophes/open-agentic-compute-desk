@@ -242,9 +242,29 @@ export class SiteData {
     const monthlySavingsUsd = (recommendedDedicated && serverlessComparison.withinPolicyLimit)
       ? Number(Math.abs(recommendedDedicated.monthlyUsd - serverlessComparison.monthlyUsd).toFixed(2))
       : null;
-    const breakEvenTokensMillions = recommendedDedicated
+    const vramBreakEvenTokensMillions = recommendedDedicated
       ? Math.ceil(recommendedDedicated.monthlyUsd / packSku.monthlyUsd) * 50
       : null;
+    const gpuSkus = SiteData.CATALOG.filter((item) => item.tier === "gpu-node");
+    let breakEvenTokensMillions = null;
+    for (let vol = 50; vol <= 2500; vol += 50) {
+      const volTps = (vol * 1_000_000) / SiteData.BILLING_SECONDS_PER_MONTH;
+      let cheapestDedUsd = Infinity;
+      for (const sku of gpuSkus) {
+        const nodes = Math.max(
+          Math.ceil(requiredVramGb / sku.vramGb),
+          Math.ceil(volTps / sku.maxTokensPerSec)
+        );
+        if (nodes <= 50) {
+          cheapestDedUsd = Math.min(cheapestDedUsd, Number((sku.monthlyUsd * nodes).toFixed(2)));
+        }
+      }
+      const servUsd = Number((packSku.monthlyUsd * Math.ceil(vol / 50)).toFixed(2));
+      if (cheapestDedUsd < servUsd) {
+        breakEvenTokensMillions = vol;
+        break;
+      }
+    }
 
     return {
       ok: true,
@@ -264,7 +284,8 @@ export class SiteData {
       recommendedPlanItem,
       monthlySavingsUsd,
       monthlySavingsFormatted: monthlySavingsUsd !== null ? SiteData.formatUsd(monthlySavingsUsd) : null,
-      breakEvenTokensMillions
+      breakEvenTokensMillions,
+      vramBreakEvenTokensMillions
     };
   }
 }

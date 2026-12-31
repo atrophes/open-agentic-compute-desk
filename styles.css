@@ -93,6 +93,18 @@ select, input[type="text"], input[type="email"], input[type="number"] {
   background: #dbeafe;
   color: #1e40af;
 }
+.sku-fit-pill {
+  margin: 0;
+  align-self: flex-start;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+}
+.sku-fit-pill.is-best { background: #dcfce7; color: #166534; }
+.sku-fit-pill.is-over-cap { background: #fef3c7; color: #92400e; }
 .sku-meta { margin: 0; font-weight: 700; color: var(--primary); font-size: 14px; }
 .sku-specs { margin: 0; font-size: 13px; color: var(--muted); }
 .sku-notes { margin: 0 0 6px; font-size: 13px; flex-grow: 1; }
@@ -105,6 +117,7 @@ button {
   font: inherit;
   font-weight: 600;
 }
+button:disabled { cursor: not-allowed; opacity: 0.55; }
 .btn-add, .btn-primary { background: var(--primary); color: #ffffff; }
 .btn-add:hover, .btn-primary:hover { background: var(--primary-hover); }
 .btn-secondary { background: #e2e8f0; color: var(--fg); }

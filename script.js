@@ -322,6 +322,21 @@ class InferDeskPage {
       .trim();
   }
 
+  static sanitizeCsvCell(value, { numeric = false } = {}) {
+    if (numeric && typeof value === "number" && Number.isFinite(value)) {
+      return String(value);
+    }
+    let text = String(value ?? "")
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+    if (/^[\s\t\r]*[=+\-@\t\r]/.test(text) || /^[=+\-@\t\r]/.test(text)) {
+      text = `'${text}`;
+    }
+    if (/[",\r\n]/.test(text)) {
+      return `"${text.replace(/"/g, "\"\"")}"`;
+    }
+    return text;
+  }
+
   resolveSpendBreakdown(reservation) {
     if (
       Number.isFinite(Number(reservation.dedicatedMonthlyUsd))
@@ -414,6 +429,46 @@ class InferDeskPage {
     return `${JSON.stringify(payload, null, 2)}\n`;
   }
 
+  buildQuoteCsv(reservation = this.latestReservation) {
+    if (!reservation) {
+      return "";
+    }
+    const spend = this.resolveSpendBreakdown(reservation);
+    const sizing = reservation.sizingBasis !== undefined ? reservation.sizingBasis : this.latestSizing;
+    const rows = [
+      ["section", "key_or_sku", "value_or_qty", "unit_monthly_usd", "line_monthly_usd", "notes"],
+      ["meta", "request_id", reservation.requestId, "", "", ""],
+      ["meta", "workspace_name", reservation.workspaceName, "", "", ""],
+      ["meta", "contact_email", reservation.contactEmail, "", "", ""],
+      ["meta", "region", reservation.region, "", "", reservation.regionLabel || ""],
+      ["summary", "dedicated_monthly_usd", "", "", spend.dedicatedMonthlyUsd.toFixed(2), ""],
+      ["summary", "serverless_monthly_usd", "", "", spend.serverlessMonthlyUsd.toFixed(2), ""],
+      ["summary", "monthly_total_usd", "", "", Number(reservation.monthlyTotalUsd).toFixed(2), `${reservation.totalVramGb} GB VRAM · ${reservation.peakTokensPerSec} tok/s`],
+      ["summary", "annual_run_rate_usd", "", "", (Number(reservation.monthlyTotalUsd) * 12).toFixed(2), "12-month estimate"]
+    ];
+    if (sizing) {
+      rows.push([
+        "sizing",
+        `${sizing.modelBillions}B ${sizing.quantizationLabel}`,
+        `${sizing.contextLengthK}k`,
+        "",
+        "",
+        `${sizing.requiredVramGb} GB VRAM · ${sizing.requiredSustainedTokPerSec} tok/s sustained · ${sizing.monthlyTokensMillions}M tok/mo`
+      ]);
+    }
+    for (const item of reservation.items || []) {
+      rows.push([
+        "workload",
+        item.id,
+        item.quantity,
+        Number(item.unitMonthlyUsd).toFixed(2),
+        Number(item.lineMonthlyUsd).toFixed(2),
+        item.name
+      ]);
+    }
+    return `${rows.map((cols) => cols.map((cell, idx) => InferDeskPage.sanitizeCsvCell(cell, { numeric: idx >= 2 && idx <= 4 })).join(",")).join("\n")}\n`;
+  }
+
   reloadReservation(reservation) {
     if (!reservation || !Array.isArray(reservation.items)) {
       return { ok: false, reason: "Quote has no workload items to reload." };
@@ -475,6 +530,12 @@ class InferDeskPage {
     const jsonText = this.buildQuoteJson(reservation);
     if (!jsonText) return false;
     return InferDeskPage.triggerDownload(`${reservation.requestId.toLowerCase()}-quote.json`, jsonText, "application/json;charset=utf-8");
+  }
+
+  downloadLatestQuoteCsv(reservation = this.latestReservation) {
+    const csvText = this.buildQuoteCsv(reservation);
+    if (!csvText) return false;
+    return InferDeskPage.triggerDownload(`${reservation.requestId.toLowerCase()}-quote.csv`, csvText, "text/csv;charset=utf-8");
   }
 
   async copyLatestQuote() {
@@ -551,12 +612,24 @@ class InferDeskPage {
     if (sizingForm) {
       sizingForm.addEventListener("submit", (event) => {
         event.preventDefault();
-        const modelBillions = document.querySelector("#calc-model-b")?.value;
-        const quantization = document.querySelector("#calc-quant")?.value || "fp8";
-        const contextLengthK = document.querySelector("#calc-context-k")?.value || "8";
-        const monthlyTokensMillions = document.querySelector("#calc-tokens-m")?.value;
+        const sizingFieldMap = {
+          modelBillions: document.querySelector("#calc-model-b"),
+          quantization: document.querySelector("#calc-quant"),
+          contextLengthK: document.querySelector("#calc-context-k"),
+          monthlyTokensMillions: document.querySelector("#calc-tokens-m")
+        };
+        for (const el of Object.values(sizingFieldMap)) {
+          el?.removeAttribute?.("aria-invalid");
+        }
+        const modelBillions = sizingFieldMap.modelBillions?.value;
+        const quantization = sizingFieldMap.quantization?.value || "fp8";
+        const contextLengthK = sizingFieldMap.contextLengthK?.value || "8";
+        const monthlyTokensMillions = sizingFieldMap.monthlyTokensMillions?.value;
         const res = this.estimateWorkloadFit({ modelBillions, quantization, contextLengthK, monthlyTokensMillions });
         if (!res.ok) {
+          if (res.field && sizingFieldMap[res.field]) {
+            sizingFieldMap[res.field].setAttribute("aria-invalid", "true");
+          }
           const out = document.querySelector("#calc-output");
           if (out) {
             out.className = "calc-output calc-error";
@@ -605,6 +678,13 @@ class InferDeskPage {
     if (exportJsonBtn) {
       exportJsonBtn.addEventListener("click", () => {
         this.downloadLatestQuoteJson();
+      });
+    }
+
+    const exportCsvBtn = document.querySelector("#export-csv-btn");
+    if (exportCsvBtn) {
+      exportCsvBtn.addEventListener("click", () => {
+        this.downloadLatestQuoteCsv();
       });
     }
 
@@ -658,6 +738,33 @@ class InferDeskPage {
       specs.className = "sku-specs";
       specs.textContent = `VRAM: ${item.vramGb} GB | Throughput: ~${item.maxTokensPerSec} tok/s`;
 
+      const nodes = [head, meta, specs];
+      if (this.latestSizing) {
+        const dedMatch = this.latestSizing.dedicatedOptions.find((opt) => opt.id === item.id);
+        if (dedMatch) {
+          const fitPill = document.createElement("p");
+          const isBest = this.latestSizing.recommendedDedicated?.id === item.id;
+          fitPill.className = `sku-fit-pill${isBest ? " is-best" : (!dedMatch.withinPolicyLimit ? " is-over-cap" : "")}`;
+          fitPill.textContent = !dedMatch.withinPolicyLimit
+            ? `Needs ${dedMatch.nodesNeeded}x (>50 cap)`
+            : (isBest
+                ? `Best dedicated fit (${dedMatch.nodesNeeded}x · ${dedMatch.bottleneck})`
+                : `Fits workload (${dedMatch.nodesNeeded}x · ${dedMatch.bottleneck})`);
+          nodes.push(fitPill);
+        } else if (this.latestSizing.serverlessComparison.id === item.id) {
+          const sv = this.latestSizing.serverlessComparison;
+          const fitPill = document.createElement("p");
+          const isLowest = this.latestSizing.lowerCostOption === item.id;
+          fitPill.className = `sku-fit-pill${isLowest ? " is-best" : (!sv.withinPolicyLimit ? " is-over-cap" : "")}`;
+          fitPill.textContent = !sv.withinPolicyLimit
+            ? `Needs ${sv.packsNeeded} packs (>50 cap)`
+            : (isLowest
+                ? `Lowest-cost fit (${sv.packsNeeded} packs)`
+                : `Serverless match (${sv.packsNeeded} packs)`);
+          nodes.push(fitPill);
+        }
+      }
+
       const notes = document.createElement("p");
       notes.className = "sku-notes";
       notes.textContent = item.notes;
@@ -671,7 +778,8 @@ class InferDeskPage {
         this.addToPlan(item.id, 1);
       });
 
-      card.append(head, meta, specs, notes, btn);
+      nodes.push(notes, btn);
+      card.append(...nodes);
       grid.append(card);
     }
   }
@@ -693,6 +801,10 @@ class InferDeskPage {
     if (countEl) {
       const count = totals.plan.reduce((acc, row) => acc + row.quantity, 0);
       countEl.textContent = String(count);
+    }
+    const clearBtn = document.querySelector("#clear-plan-btn");
+    if (clearBtn) {
+      clearBtn.disabled = totals.plan.length === 0;
     }
 
     const fitBanner = document.querySelector("#plan-fit-banner");
@@ -822,8 +934,12 @@ class InferDeskPage {
     let p3Text = sv.withinPolicyLimit
       ? `Serverless baseline (${s.monthlyTokensMillions}M tokens/mo): ${sv.packsNeeded}x ${sv.name} at ${sv.monthlyFormatted}/mo (~${SiteData.formatUsd(sv.effectiveUsdPer1MTokens)}/1M tok).`
       : `Serverless ${sv.name} volume (${sv.packsNeeded} packs) exceeds the 50-pack single-SKU limit.`;
-    if (s.monthlySavingsFormatted && s.breakEvenTokensMillions !== null) {
-      p3Text += ` Estimated savings: ${s.monthlySavingsFormatted}/mo (dedicated beats serverless above ~${s.breakEvenTokensMillions}M tokens/mo).`;
+    if (s.monthlySavingsFormatted !== null) {
+      if (s.breakEvenTokensMillions !== null) {
+        p3Text += ` Estimated savings: ${s.monthlySavingsFormatted}/mo (dedicated beats serverless above ~${s.breakEvenTokensMillions}M tokens/mo).`;
+      } else if (s.vramBreakEvenTokensMillions !== null) {
+        p3Text += ` Estimated savings: ${s.monthlySavingsFormatted}/mo (serverless stays lower cost across 50M–2,500M tokens/mo at sustained 1-node tok/s; fixed-cluster VRAM crossover without throughput scaling: ~${s.vramBreakEvenTokensMillions}M tokens/mo).`;
+      }
     }
     p3.textContent = p3Text;
 
@@ -922,6 +1038,7 @@ class InferDeskPage {
     const out = document.querySelector("#reservation-status");
     const exportBtn = document.querySelector("#export-quote-btn");
     const exportJsonBtn = document.querySelector("#export-json-btn");
+    const exportCsvBtn = document.querySelector("#export-csv-btn");
     const copyBtn = document.querySelector("#copy-quote-btn");
     const historyEl = document.querySelector("#reservation-history");
     if (exportBtn) {
@@ -929,6 +1046,9 @@ class InferDeskPage {
     }
     if (exportJsonBtn) {
       exportJsonBtn.hidden = !this.latestReservation;
+    }
+    if (exportCsvBtn) {
+      exportCsvBtn.hidden = !this.latestReservation;
     }
     if (copyBtn) {
       copyBtn.hidden = !this.latestReservation;
@@ -975,7 +1095,15 @@ class InferDeskPage {
         dlJsonBtn.addEventListener("click", () => {
           this.downloadLatestQuoteJson(item);
         });
-        actions.append(reloadBtn, dlBtn, dlJsonBtn);
+        const dlCsvBtn = document.createElement("button");
+        dlCsvBtn.type = "button";
+        dlCsvBtn.className = "btn-secondary history-export-btn";
+        dlCsvBtn.textContent = ".csv";
+        dlCsvBtn.setAttribute("aria-label", `Download CSV quote ${item.requestId}`);
+        dlCsvBtn.addEventListener("click", () => {
+          this.downloadLatestQuoteCsv(item);
+        });
+        actions.append(reloadBtn, dlBtn, dlJsonBtn, dlCsvBtn);
         li.append(summary, actions);
         historyEl.append(li);
       }
