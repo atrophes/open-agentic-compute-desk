@@ -15,7 +15,7 @@ class SiteActions {
   static estimateWorkloadFitAction() {
     return {
       name: "estimate_workload_fit",
-      description: "Read-only sizing calculator comparing dedicated GPU nodes vs serverless token packs for a model size, quantization, and monthly token volume.",
+      description: "Read-only sizing calculator comparing dedicated GPU nodes vs serverless token packs for a model size, quantization, monthly token volume, and optional context length.",
       effect: "read",
       inputSchema: {
         type: "object",
@@ -38,6 +38,12 @@ class SiteActions {
             minimum: 1,
             maximum: 10000,
             description: "Expected monthly token volume in millions."
+          },
+          contextLengthK: {
+            type: "number",
+            minimum: 1,
+            maximum: 256,
+            description: "Optional max context length in thousands of tokens (default 8; adds KV-cache VRAM headroom above 8k)."
           }
         }
       },

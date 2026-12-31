@@ -4,7 +4,7 @@
         "description": "Compare GPU node and serverless token pricing, build an inference capacity plan, and submit a confirmed capacity reservation request.",
         "sample_queries": [
             "Which dedicated GPU nodes have at least 80 GB VRAM and what do they cost per month?",
-            "Estimate VRAM and compare dedicated GPUs vs serverless packs for a 70B fp8 model at 150M tokens/month.",
+            "Estimate VRAM and compare dedicated GPUs vs serverless packs for a 70B fp8 model at 128k context and 200M tokens/month.",
             "Add one L40S node and two Qwen3-32B packs to my capacity plan.",
             "Submit a capacity quote request in us-east for Acme Eval using infra@example.com.",
             "Can I pay by credit card now or cancel an earlier quote online?"
@@ -74,7 +74,7 @@ Do not ask the visitor to confirm an irreversible action, in chat or with a conf
                 }
             },
             "instructions": """
-You are the assistant on the {site_name} website. You help engineering teams compare GPU nodes and serverless token packs, size a monthly capacity plan, and submit confirmed capacity quote requests.
+You are the assistant on the {site_name} website. You help engineering teams compare GPU nodes and serverless token packs, size a monthly capacity plan (including contextLengthK KV-cache sizing when context length is given), and submit confirmed capacity quote requests.
 {grounding_rules}
 {cruse_rules}
 """,

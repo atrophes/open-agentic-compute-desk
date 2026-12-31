@@ -45,13 +45,14 @@
       <section aria-labelledby="sizing-heading" class="sizing-box">
         <div class="panel-head">
           <h2 id="sizing-heading">Workload Sizing Estimator</h2>
-          <span class="sizing-hint">20% KV-cache headroom included</span>
+          <span class="sizing-hint">Dynamic KV-cache headroom (20% at 8k, scales to +55% at 128k)</span>
         </div>
         <div id="sizing-presets" class="sizing-presets" role="group" aria-label="Sample workload presets">
           <span class="presets-label">Presets:</span>
-          <button type="button" id="preset-32b" class="btn-preset">32B FP8 · 100M</button>
-          <button type="button" id="preset-70b" class="btn-preset">70B FP8 · 150M</button>
-          <button type="button" id="preset-253b" class="btn-preset">253B INT4 · 500M</button>
+          <button type="button" id="preset-32b" class="btn-preset">32B FP8 · 8k · 100M</button>
+          <button type="button" id="preset-70b" class="btn-preset">70B FP8 · 8k · 150M</button>
+          <button type="button" id="preset-128k" class="btn-preset">70B FP8 · 128k · 200M</button>
+          <button type="button" id="preset-253b" class="btn-preset">253B INT4 · 8k · 500M</button>
         </div>
         <form id="sizing-form" class="sizing-grid" novalidate>
           <div>
@@ -67,6 +68,16 @@
             </select>
           </div>
           <div>
+            <label for="calc-context-k">Context Window</label>
+            <select id="calc-context-k" name="contextLengthK">
+              <option value="8" selected>8k tokens (1.20x)</option>
+              <option value="32">32k tokens (1.27x)</option>
+              <option value="64">64k tokens (1.36x)</option>
+              <option value="128">128k tokens (1.55x)</option>
+              <option value="256">256k tokens (1.92x)</option>
+            </select>
+          </div>
+          <div>
             <label for="calc-tokens-m">Monthly Volume (M tokens)</label>
             <input id="calc-tokens-m" name="monthlyTokensMillions" type="number" min="1" max="10000" step="10" value="100">
           </div>
@@ -74,7 +85,7 @@
             <button type="submit" id="calc-run-btn" class="btn-secondary">Estimate Fit &amp; Cost</button>
           </div>
         </form>
-        <div id="calc-output" class="calc-output" aria-live="polite">Enter model size, quantization, and monthly token volume to compare dedicated GPU nodes vs serverless packs.</div>
+        <div id="calc-output" class="calc-output" aria-live="polite">Enter model size, quantization, context window, and monthly token volume to compare dedicated GPU nodes vs serverless packs.</div>
       </section>
     </section>
 
@@ -89,6 +100,14 @@
           <div><dt>Est. Peak Throughput</dt><dd id="plan-tps">0 tok/s</dd></div>
           <div><dt>Plan Version</dt><dd id="plan-version">0</dd></div>
         </dl>
+        <div id="plan-fit-banner" class="fit-banner" hidden></div>
+        <div id="plan-breakdown" class="plan-breakdown" hidden>
+          <div class="breakdown-bar" aria-hidden="true">
+            <span id="breakdown-gpu-bar" class="breakdown-gpu"></span>
+            <span id="breakdown-api-bar" class="breakdown-api"></span>
+          </div>
+          <p id="breakdown-summary" class="breakdown-summary"></p>
+        </div>
         <ul id="plan-items" class="plan-list"></ul>
       </section>
 
@@ -108,7 +127,11 @@
           <button type="submit" class="btn-primary">Request Capacity Quote</button>
         </form>
         <p id="reservation-status" class="status-box" role="status">No capacity reservation submitted yet.</p>
-        <button type="button" id="export-quote-btn" class="btn-secondary export-btn" hidden>Download Quote (.md)</button>
+        <div class="export-actions">
+          <button type="button" id="export-quote-btn" class="btn-secondary export-btn" hidden>Download Quote (.md)</button>
+          <button type="button" id="export-json-btn" class="btn-secondary export-btn" hidden>Download JSON (.json)</button>
+          <button type="button" id="copy-quote-btn" class="btn-secondary export-btn" hidden>Copy Quote (.md)</button>
+        </div>
         <ul id="reservation-history" class="plan-list history-list"></ul>
       </section>
 

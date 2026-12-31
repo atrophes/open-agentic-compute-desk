@@ -610,6 +610,21 @@ class AgentifiedSiteTest {
     assert.ok(md.includes("Form Cluster"));
     assert.ok(md.includes("$788.40"));
     assert.ok(!md.includes("RSV-"), "Quote Markdown must never leak private sly_data.reservation_code.");
+
+    const ctrlBad = App.page.checkReservation({
+      workspaceName: "Bad\u0007Cluster",
+      contactEmail: "team@example.com",
+      region: "ap-sg",
+      expectedVersion: App.page.getState().version
+    });
+    assert.equal(ctrlBad.ok, false);
+    assert.equal(ctrlBad.field, "workspaceName");
+
+    const histRows = document.getElementById("reservation-history").children;
+    assert.ok(histRows.length >= 2);
+    const histBtn = histRows[0].children[1];
+    assert.equal(histBtn.tag, "button");
+    assert.equal(histBtn.textContent, ".md");
   }
 
   static async testEstimateWorkloadFitRunsAsReadTool(t) {
@@ -690,8 +705,51 @@ class AgentifiedSiteTest {
     document.getElementById("preset-32b").dispatch("click");
     assert.equal(document.getElementById("calc-model-b").value, "32");
     assert.equal(document.getElementById("calc-quant").value, "fp8");
+    assert.equal(document.getElementById("calc-context-k").value, "8");
     assert.equal(document.getElementById("calc-tokens-m").value, "100");
     assert.equal(App.page.latestSizing.lowerCostOption, "api-qwen3-32b");
+
+    // Verify 128k context preset scales KV-cache headroom (1.55x) & updates fit banner + breakdown
+    document.getElementById("preset-128k").dispatch("click");
+    assert.equal(document.getElementById("calc-context-k").value, "128");
+    assert.equal(App.page.latestSizing.kvMultiplier, 1.55);
+    assert.equal(App.page.latestSizing.requiredVramGb, 108.5);
+    assert.equal(App.page.latestSizing.recommendedDedicated.id, "gpu-mi300x-node");
+    assert.equal(App.page.latestSizing.recommendedDedicated.nodesNeeded, 1);
+
+    await App.page.setPlanQuantities([
+      { id: "api-nemotron-253b", quantity: 0 },
+      { id: "gpu-l40s-node", quantity: 1 },
+      { id: "api-qwen3-32b", quantity: 2 }
+    ]);
+    const fitBanner = document.getElementById("plan-fit-banner");
+    assert.equal(fitBanner.hidden, false);
+    assert.match(fitBanner.textContent, /VRAM Shortfall: 48 GB \/ 108\.5 GB/);
+    assert.equal(document.getElementById("plan-breakdown").hidden, false);
+    assert.match(document.getElementById("breakdown-summary").textContent, /Dedicated GPUs: \$788\.40.*Serverless: \$36\.00/);
+
+    await App.page.setPlanQuantities([
+      { id: "gpu-l40s-node", quantity: 0 },
+      { id: "api-qwen3-32b", quantity: 0 },
+      { id: "gpu-mi300x-node", quantity: 1 }
+    ]);
+    assert.match(fitBanner.textContent, /VRAM Target Met: 192 GB provisioned >= 108\.5 GB/);
+
+    // Verify per-row remove (x) button clears that SKU cleanly
+    const row = document.getElementById("plan-items").children.find((li) => li.dataset.skuId === "gpu-mi300x-node");
+    const removeBtn = row.children[1].children[2];
+    assert.equal(removeBtn.textContent, "×");
+    removeBtn.dispatch("click");
+    assert.equal(App.page.getState().plan.some((entry) => entry.id === "gpu-mi300x-node"), false);
+
+    const badCtx = App.page.estimateWorkloadFit({
+      modelBillions: 70,
+      quantization: "fp8",
+      contextLengthK: 512,
+      monthlyTokensMillions: 100
+    });
+    assert.equal(badCtx.ok, false);
+    assert.equal(badCtx.field, "contextLengthK");
 
     // Verify >50 serverless pack cap falls back cleanly to eligible dedicated nodes
     const giant = App.page.estimateWorkloadFit({
@@ -709,7 +767,7 @@ class AgentifiedSiteTest {
   static async testMarkdownSanitizationAndCatalogPlanBadges() {
     const cleanMd = App.page.buildQuoteMarkdown({
       requestId: "INF-9999",
-      workspaceName: "Alpha\n|Injected|\r\nTeam",
+      workspaceName: "Alpha\n|Injected|\r\nTeam\u202e",
       contactEmail: "sec@example.com",
       region: "us-east",
       regionLabel: "US East (Virginia)",
@@ -720,12 +778,52 @@ class AgentifiedSiteTest {
     });
     assert.ok(cleanMd.includes("- **Workspace:** Alpha \\|Injected\\| Team"));
     assert.ok(!cleanMd.includes("\n|Injected|"));
+    assert.ok(!cleanMd.includes("\u202e"));
 
     await App.page.setPlanQuantities([{ id: "gpu-l40s-node", quantity: 2 }]);
     const grid = document.getElementById("catalog-grid");
     const l40sCard = grid.children.find((card) => card.dataset.skuId === "gpu-l40s-node");
     const head = l40sCard.children[0];
     assert.equal(head.children[1].textContent, "In plan: 2");
+
+    const bidiBad = App.page.checkReservation({
+      workspaceName: "Acme\u202eEval",
+      contactEmail: "sec@example.com",
+      region: "us-east",
+      expectedVersion: App.page.getState().version
+    });
+    assert.equal(bidiBad.ok, false);
+    assert.equal(bidiBad.field, "workspaceName");
+
+    const quoteJson = JSON.parse(App.page.buildQuoteJson({
+      requestId: "INF-9999",
+      workspaceName: "Acme Eval",
+      contactEmail: "sec@example.com",
+      region: "us-east",
+      regionLabel: "US East (Virginia)",
+      totalVramGb: 48,
+      peakTokensPerSec: 115,
+      monthlyTotalUsd: 788.4,
+      monthlyTotalFormatted: "$788.40",
+      items: [{ id: "gpu-l40s-node", name: "L40S 48GB", quantity: 1, unitMonthlyUsd: 788.4, lineMonthlyFormatted: "$788.40" }]
+    }));
+    assert.equal(quoteJson.schema, "inferdesk-quote/v1");
+    assert.equal(quoteJson.annualRunRateUsd, 9460.8);
+    assert.equal("reservation_code" in quoteJson, false);
+
+    // Verify copyLatestQuote handles rejected clipboard promises without throwing
+    const prevNavigator = globalThis.navigator;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { clipboard: { writeText: async () => { throw new Error("permission denied"); } } }
+    });
+    try {
+      const copied = await App.page.copyLatestQuote();
+      assert.equal(copied, false);
+      assert.equal(document.getElementById("copy-quote-btn").textContent, "Clipboard blocked — download .md");
+    } finally {
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNavigator });
+    }
   }
 
   static async testNeedsKey() {

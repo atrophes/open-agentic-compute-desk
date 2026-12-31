@@ -42,6 +42,8 @@ class InferDeskPage {
 
   computeTotals() {
     let monthlyTotalUsd = 0;
+    let dedicatedMonthlyUsd = 0;
+    let serverlessMonthlyUsd = 0;
     let totalVramGb = 0;
     let peakTokensPerSec = 0;
     const plan = [];
@@ -50,6 +52,11 @@ class InferDeskPage {
       if (qty > 0) {
         const lineUsd = Number((item.monthlyUsd * qty).toFixed(2));
         monthlyTotalUsd = Number((monthlyTotalUsd + lineUsd).toFixed(2));
+        if (item.tier === "gpu-node") {
+          dedicatedMonthlyUsd = Number((dedicatedMonthlyUsd + lineUsd).toFixed(2));
+        } else {
+          serverlessMonthlyUsd = Number((serverlessMonthlyUsd + lineUsd).toFixed(2));
+        }
         totalVramGb += item.vramGb * qty;
         peakTokensPerSec += item.maxTokensPerSec * qty;
         plan.push({
@@ -63,10 +70,15 @@ class InferDeskPage {
         });
       }
     }
+    const annualRunRateUsd = Number((monthlyTotalUsd * 12).toFixed(2));
     return {
       plan,
       monthlyTotalUsd,
       monthlyTotalFormatted: SiteData.formatUsd(monthlyTotalUsd),
+      dedicatedMonthlyUsd,
+      serverlessMonthlyUsd,
+      annualRunRateUsd,
+      annualRunRateFormatted: SiteData.formatUsd(annualRunRateUsd),
       totalVramGb,
       peakTokensPerSec
     };
@@ -84,6 +96,9 @@ class InferDeskPage {
       plan: totals.plan,
       monthlyTotalUsd: totals.monthlyTotalUsd,
       monthlyTotalFormatted: totals.monthlyTotalFormatted,
+      dedicatedMonthlyUsd: totals.dedicatedMonthlyUsd,
+      serverlessMonthlyUsd: totals.serverlessMonthlyUsd,
+      annualRunRateUsd: totals.annualRunRateUsd,
       totalVramGb: totals.totalVramGb,
       peakTokensPerSec: totals.peakTokensPerSec,
       latestReservation: this.latestReservation ? { ...this.latestReservation } : null,
@@ -168,6 +183,8 @@ class InferDeskPage {
     return { ok: true, state: this.getState() };
   }
 
+  static UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/;
+
   checkReservation(rawArgs) {
     const args = rawArgs || {};
     const totals = this.computeTotals();
@@ -179,15 +196,15 @@ class InferDeskPage {
       };
     }
     const workspaceName = typeof args.workspaceName === "string" ? args.workspaceName.trim() : "";
-    if (!workspaceName || workspaceName.length > 80) {
+    if (!workspaceName || workspaceName.length > 80 || InferDeskPage.UNSAFE_TEXT_RE.test(workspaceName)) {
       return {
         ok: false,
-        reason: "Enter a workspace or project name (1 to 80 characters).",
+        reason: "Enter a workspace or project name (1 to 80 printable characters).",
         field: "workspaceName"
       };
     }
     const contactEmail = typeof args.contactEmail === "string" ? args.contactEmail.trim() : "";
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail) || contactEmail.length > 120) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail) || contactEmail.length > 120 || InferDeskPage.UNSAFE_TEXT_RE.test(contactEmail)) {
       return {
         ok: false,
         reason: "Enter a valid contact email address.",
@@ -277,8 +294,16 @@ class InferDeskPage {
     if (!Number.isFinite(monthlyTokensMillions) || monthlyTokensMillions < 1 || monthlyTokensMillions > 10000) {
       return { ok: false, reason: "Monthly volume must be between 1 and 10000 million tokens.", field: "monthlyTokensMillions" };
     }
+    const contextLengthK = args.contextLengthK === undefined ? 8 : Number(args.contextLengthK);
+    if (!Number.isFinite(contextLengthK) || contextLengthK < 1 || contextLengthK > 256) {
+      return { ok: false, reason: "Context length must be between 1 and 256 (in thousands of tokens).", field: "contextLengthK" };
+    }
 
-    const requiredVramGb = Number((modelBillions * quantSpec.bytesPerParam * 1.2).toFixed(1));
+    const kvMultiplier = contextLengthK <= 8
+      ? 1.2
+      : Number((1.2 + ((contextLengthK - 8) / 120) * 0.35).toFixed(3));
+    const kvHeadroomPct = Math.round((kvMultiplier - 1) * 100);
+    const requiredVramGb = Number((modelBillions * quantSpec.bytesPerParam * kvMultiplier).toFixed(1));
     const dedicatedOptions = [];
     for (const sku of SiteData.CATALOG.filter((item) => item.tier === "gpu-node")) {
       const nodesNeeded = Math.ceil(requiredVramGb / sku.vramGb);
@@ -358,6 +383,9 @@ class InferDeskPage {
       modelBillions,
       quantization: args.quantization,
       quantizationLabel: quantSpec.label,
+      contextLengthK,
+      kvMultiplier,
+      kvHeadroomPct,
       monthlyTokensMillions,
       requiredVramGb,
       dedicatedOptions,
@@ -370,11 +398,16 @@ class InferDeskPage {
       breakEvenTokensMillions
     };
     this.renderSizing();
+    this.renderCart();
     return this.latestSizing;
   }
 
   static sanitizeMdCell(value) {
-    return String(value ?? "").replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|").trim();
+    return String(value ?? "")
+      .replace(/[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "")
+      .replace(/[\r\n]+/g, " ")
+      .replace(/\|/g, "\\|")
+      .trim();
   }
 
   buildQuoteMarkdown(reservation = this.latestReservation) {
@@ -407,21 +440,75 @@ class InferDeskPage {
     return `${lines.join("\n")}\n`;
   }
 
-  downloadLatestQuote() {
-    const md = this.buildQuoteMarkdown();
-    if (!md || typeof Blob === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+  buildQuoteJson(reservation = this.latestReservation) {
+    if (!reservation) {
+      return "";
+    }
+    const policies = this.readPagePolicies();
+    const payload = {
+      schema: "inferdesk-quote/v1",
+      requestId: reservation.requestId,
+      workspaceName: reservation.workspaceName,
+      contactEmail: reservation.contactEmail,
+      region: reservation.region,
+      regionLabel: reservation.regionLabel,
+      totalVramGb: reservation.totalVramGb,
+      peakTokensPerSec: reservation.peakTokensPerSec,
+      monthlyTotalUsd: reservation.monthlyTotalUsd,
+      annualRunRateUsd: Number((reservation.monthlyTotalUsd * 12).toFixed(2)),
+      items: reservation.items.map((row) => ({ ...row })),
+      policies
+    };
+    return `${JSON.stringify(payload, null, 2)}\n`;
+  }
+
+  static triggerDownload(filename, content, mimeType) {
+    if (!content || typeof Blob === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
       return false;
     }
-    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const blob = new Blob([content], { type: mimeType });
     const href = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = href;
-    link.download = `${this.latestReservation.requestId.toLowerCase()}-quote.md`;
+    link.download = filename;
     document.body.append(link);
     link.click();
     link.remove();
     URL.revokeObjectURL(href);
     return true;
+  }
+
+  downloadLatestQuote(reservation = this.latestReservation) {
+    const md = this.buildQuoteMarkdown(reservation);
+    if (!md) return false;
+    return InferDeskPage.triggerDownload(`${reservation.requestId.toLowerCase()}-quote.md`, md, "text/markdown;charset=utf-8");
+  }
+
+  downloadLatestQuoteJson(reservation = this.latestReservation) {
+    const jsonText = this.buildQuoteJson(reservation);
+    if (!jsonText) return false;
+    return InferDeskPage.triggerDownload(`${reservation.requestId.toLowerCase()}-quote.json`, jsonText, "application/json;charset=utf-8");
+  }
+
+  async copyLatestQuote() {
+    const md = this.buildQuoteMarkdown();
+    const copyBtn = document.querySelector("#copy-quote-btn");
+    if (!md || typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      if (copyBtn) copyBtn.textContent = "Clipboard unavailable";
+      return false;
+    }
+    try {
+      await navigator.clipboard.writeText(md);
+      if (copyBtn) {
+        copyBtn.textContent = "Copied Quote (.md)";
+      }
+      return true;
+    } catch {
+      if (copyBtn) {
+        copyBtn.textContent = "Clipboard blocked — download .md";
+      }
+      return false;
+    }
   }
 
   bindEvents() {
@@ -479,8 +566,9 @@ class InferDeskPage {
         event.preventDefault();
         const modelBillions = document.querySelector("#calc-model-b")?.value;
         const quantization = document.querySelector("#calc-quant")?.value || "fp8";
+        const contextLengthK = document.querySelector("#calc-context-k")?.value || "8";
         const monthlyTokensMillions = document.querySelector("#calc-tokens-m")?.value;
-        const res = this.estimateWorkloadFit({ modelBillions, quantization, monthlyTokensMillions });
+        const res = this.estimateWorkloadFit({ modelBillions, quantization, contextLengthK, monthlyTokensMillions });
         if (!res.ok) {
           const out = document.querySelector("#calc-output");
           if (out) {
@@ -492,23 +580,27 @@ class InferDeskPage {
     }
 
     const presets = [
-      ["#preset-32b", 32, "fp8", 100],
-      ["#preset-70b", 70, "fp8", 150],
-      ["#preset-253b", 253, "int4", 500]
+      ["#preset-32b", 32, "fp8", 8, 100],
+      ["#preset-70b", 70, "fp8", 8, 150],
+      ["#preset-128k", 70, "fp8", 128, 200],
+      ["#preset-253b", 253, "int4", 8, 500]
     ];
-    for (const [selector, modelB, quant, tokensM] of presets) {
+    for (const [selector, modelB, quant, contextK, tokensM] of presets) {
       const btn = document.querySelector(selector);
       if (btn) {
         btn.addEventListener("click", () => {
           const modelInput = document.querySelector("#calc-model-b");
           const quantInput = document.querySelector("#calc-quant");
+          const contextInput = document.querySelector("#calc-context-k");
           const tokensInput = document.querySelector("#calc-tokens-m");
           if (modelInput) modelInput.value = String(modelB);
           if (quantInput) quantInput.value = quant;
+          if (contextInput) contextInput.value = String(contextK);
           if (tokensInput) tokensInput.value = String(tokensM);
           this.estimateWorkloadFit({
             modelBillions: modelB,
             quantization: quant,
+            contextLengthK: contextK,
             monthlyTokensMillions: tokensM
           });
         });
@@ -519,6 +611,20 @@ class InferDeskPage {
     if (exportBtn) {
       exportBtn.addEventListener("click", () => {
         this.downloadLatestQuote();
+      });
+    }
+
+    const exportJsonBtn = document.querySelector("#export-json-btn");
+    if (exportJsonBtn) {
+      exportJsonBtn.addEventListener("click", () => {
+        this.downloadLatestQuoteJson();
+      });
+    }
+
+    const copyBtn = document.querySelector("#copy-quote-btn");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", () => {
+        void this.copyLatestQuote();
       });
     }
   }
@@ -602,6 +708,45 @@ class InferDeskPage {
       countEl.textContent = String(count);
     }
 
+    const fitBanner = document.querySelector("#plan-fit-banner");
+    if (fitBanner) {
+      if (this.latestSizing && totals.plan.length > 0) {
+        const reqVram = this.latestSizing.requiredVramGb;
+        const hasGpu = totals.dedicatedMonthlyUsd > 0;
+        fitBanner.hidden = false;
+        if (!hasGpu) {
+          fitBanner.className = "fit-banner fit-ok";
+          fitBanner.textContent = `Serverless mode active (managed VRAM for ${reqVram} GB target).`;
+        } else if (totals.totalVramGb >= reqVram) {
+          fitBanner.className = "fit-banner fit-ok";
+          fitBanner.textContent = `VRAM Target Met: ${totals.totalVramGb} GB provisioned >= ${reqVram} GB required.`;
+        } else {
+          const gap = Number((reqVram - totals.totalVramGb).toFixed(1));
+          fitBanner.className = "fit-banner fit-warn";
+          fitBanner.textContent = `VRAM Shortfall: ${totals.totalVramGb} GB / ${reqVram} GB required (+${gap} GB needed).`;
+        }
+      } else {
+        fitBanner.hidden = true;
+      }
+    }
+
+    const breakdownEl = document.querySelector("#plan-breakdown");
+    const gpuBar = document.querySelector("#breakdown-gpu-bar");
+    const apiBar = document.querySelector("#breakdown-api-bar");
+    const breakdownSummary = document.querySelector("#breakdown-summary");
+    if (breakdownEl && gpuBar && apiBar && breakdownSummary) {
+      if (totals.monthlyTotalUsd > 0) {
+        const gpuPct = Math.round((totals.dedicatedMonthlyUsd / totals.monthlyTotalUsd) * 100);
+        const apiPct = 100 - gpuPct;
+        gpuBar.style.width = `${gpuPct}%`;
+        apiBar.style.width = `${apiPct}%`;
+        breakdownSummary.textContent = `Dedicated GPUs: ${SiteData.formatUsd(totals.dedicatedMonthlyUsd)} (${gpuPct}%) · Serverless: ${SiteData.formatUsd(totals.serverlessMonthlyUsd)} (${apiPct}%) · Annualized: ${totals.annualRunRateFormatted}/yr`;
+        breakdownEl.hidden = false;
+      } else {
+        breakdownEl.hidden = true;
+      }
+    }
+
     if (!list) return;
     list.replaceChildren();
     if (totals.plan.length === 0) {
@@ -640,7 +785,16 @@ class InferDeskPage {
         this.addToPlan(row.id, 1);
       });
 
-      actions.append(minusBtn, plusBtn);
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "btn-remove";
+      removeBtn.textContent = "×";
+      removeBtn.setAttribute("aria-label", `Remove ${row.name}`);
+      removeBtn.addEventListener("click", () => {
+        this.setPlanQuantities([{ id: row.id, quantity: 0 }]);
+      });
+
+      actions.append(minusBtn, plusBtn, removeBtn);
       li.append(label, actions);
       list.append(li);
     }
@@ -654,7 +808,7 @@ class InferDeskPage {
     out.replaceChildren();
 
     const p1 = document.createElement("p");
-    p1.textContent = `Estimated VRAM needed: ${s.requiredVramGb} GB (${s.modelBillions}B @ ${s.quantizationLabel}, incl. 20% KV-cache headroom).`;
+    p1.textContent = `Estimated VRAM needed: ${s.requiredVramGb} GB (${s.modelBillions}B @ ${s.quantizationLabel}, ${s.contextLengthK}k context, +${s.kvHeadroomPct}% KV-cache headroom).`;
 
     const p2 = document.createElement("p");
     if (s.recommendedDedicated) {
@@ -739,9 +893,18 @@ class InferDeskPage {
   renderReservation() {
     const out = document.querySelector("#reservation-status");
     const exportBtn = document.querySelector("#export-quote-btn");
+    const exportJsonBtn = document.querySelector("#export-json-btn");
+    const copyBtn = document.querySelector("#copy-quote-btn");
     const historyEl = document.querySelector("#reservation-history");
     if (exportBtn) {
       exportBtn.hidden = !this.latestReservation;
+    }
+    if (exportJsonBtn) {
+      exportJsonBtn.hidden = !this.latestReservation;
+    }
+    if (copyBtn) {
+      copyBtn.hidden = !this.latestReservation;
+      copyBtn.textContent = "Copy Quote (.md)";
     }
     if (out) {
       if (!this.latestReservation) {
@@ -756,7 +919,17 @@ class InferDeskPage {
       for (const item of this.reservationHistory) {
         const li = document.createElement("li");
         li.className = "plan-row";
-        li.textContent = `${item.requestId} — ${item.workspaceName} (${item.region}): ${item.monthlyTotalFormatted}/mo`;
+        const summary = document.createElement("span");
+        summary.textContent = `${item.requestId} — ${item.workspaceName} (${item.region}): ${item.monthlyTotalFormatted}/mo`;
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.className = "btn-secondary history-export-btn";
+        dlBtn.textContent = ".md";
+        dlBtn.setAttribute("aria-label", `Download quote ${item.requestId}`);
+        dlBtn.addEventListener("click", () => {
+          this.downloadLatestQuote(item);
+        });
+        li.append(summary, dlBtn);
         historyEl.append(li);
       }
     }

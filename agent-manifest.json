@@ -13,7 +13,7 @@
       ],
       "sample_queries": [
         "Which dedicated GPU nodes have at least 80 GB VRAM and what do they cost per month?",
-        "Estimate VRAM and compare dedicated GPUs vs serverless packs for a 70B fp8 model at 150M tokens/month.",
+        "Estimate VRAM and compare dedicated GPUs vs serverless packs for a 70B fp8 model at 128k context and 200M tokens/month.",
         "Add one L40S node and two Qwen3-32B packs to my capacity plan.",
         "Submit a capacity quote request in us-east for Acme Eval using infra@example.com.",
         "Can I pay by credit card now or cancel an earlier quote online?"
