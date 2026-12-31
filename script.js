@@ -281,122 +281,11 @@ class InferDeskPage {
   }
 
   estimateWorkloadFit(rawArgs) {
-    const args = rawArgs || {};
-    const modelBillions = Number(args.modelBillions);
-    if (!Number.isFinite(modelBillions) || modelBillions < 1 || modelBillions > 1000) {
-      return { ok: false, reason: "Model size must be between 1 and 1000 billion parameters.", field: "modelBillions" };
+    const sizing = SiteData.computeWorkloadFit(rawArgs);
+    if (!sizing.ok) {
+      return sizing;
     }
-    const quantSpec = SiteData.QUANTIZATION_BYTES[args.quantization];
-    if (!quantSpec) {
-      return { ok: false, reason: "Quantization must be one of: fp8, bf16, int4.", field: "quantization" };
-    }
-    const monthlyTokensMillions = Number(args.monthlyTokensMillions);
-    if (!Number.isFinite(monthlyTokensMillions) || monthlyTokensMillions < 1 || monthlyTokensMillions > 10000) {
-      return { ok: false, reason: "Monthly volume must be between 1 and 10000 million tokens.", field: "monthlyTokensMillions" };
-    }
-    const contextLengthK = args.contextLengthK === undefined ? 8 : Number(args.contextLengthK);
-    if (!Number.isFinite(contextLengthK) || contextLengthK < 1 || contextLengthK > 256) {
-      return { ok: false, reason: "Context length must be between 1 and 256 (in thousands of tokens).", field: "contextLengthK" };
-    }
-
-    const kvMultiplier = contextLengthK <= 8
-      ? 1.2
-      : Number((1.2 + ((contextLengthK - 8) / 120) * 0.35).toFixed(3));
-    const kvHeadroomPct = Math.round((kvMultiplier - 1) * 100);
-    const requiredVramGb = Number((modelBillions * quantSpec.bytesPerParam * kvMultiplier).toFixed(1));
-    const dedicatedOptions = [];
-    for (const sku of SiteData.CATALOG.filter((item) => item.tier === "gpu-node")) {
-      const nodesNeeded = Math.ceil(requiredVramGb / sku.vramGb);
-      const withinLimit = nodesNeeded <= 50;
-      const monthlyUsd = Number((sku.monthlyUsd * nodesNeeded).toFixed(2));
-      dedicatedOptions.push({
-        id: sku.id,
-        name: sku.name,
-        nodesNeeded,
-        withinPolicyLimit: withinLimit,
-        totalVramGb: sku.vramGb * nodesNeeded,
-        peakTokensPerSec: sku.maxTokensPerSec * nodesNeeded,
-        monthlyUsd,
-        monthlyFormatted: SiteData.formatUsd(monthlyUsd)
-      });
-    }
-    const validDedicated = dedicatedOptions.filter((opt) => opt.withinPolicyLimit);
-    validDedicated.sort((a, b) => a.monthlyUsd - b.monthlyUsd);
-    const recommendedDedicated = validDedicated[0] || null;
-
-    const packId = modelBillions <= 35 ? "api-qwen3-32b" : "api-nemotron-253b";
-    const packSku = this.findItem(packId);
-    const packsNeeded = Math.ceil(monthlyTokensMillions / 50);
-    const serverlessMonthlyUsd = Number((packSku.monthlyUsd * packsNeeded).toFixed(2));
-    const serverlessComparison = {
-      id: packSku.id,
-      name: packSku.name,
-      packsNeeded,
-      withinPolicyLimit: packsNeeded <= 50,
-      monthlyUsd: serverlessMonthlyUsd,
-      monthlyFormatted: SiteData.formatUsd(serverlessMonthlyUsd)
-    };
-
-    let lowerCostOption = "custom-quote-required";
-    let recommendedPlanItem = null;
-    if (recommendedDedicated && serverlessComparison.withinPolicyLimit) {
-      if (serverlessComparison.monthlyUsd <= recommendedDedicated.monthlyUsd) {
-        lowerCostOption = serverlessComparison.id;
-        recommendedPlanItem = {
-          id: serverlessComparison.id,
-          name: serverlessComparison.name,
-          quantity: serverlessComparison.packsNeeded
-        };
-      } else {
-        lowerCostOption = recommendedDedicated.id;
-        recommendedPlanItem = {
-          id: recommendedDedicated.id,
-          name: recommendedDedicated.name,
-          quantity: recommendedDedicated.nodesNeeded
-        };
-      }
-    } else if (recommendedDedicated) {
-      lowerCostOption = recommendedDedicated.id;
-      recommendedPlanItem = {
-        id: recommendedDedicated.id,
-        name: recommendedDedicated.name,
-        quantity: recommendedDedicated.nodesNeeded
-      };
-    } else if (serverlessComparison.withinPolicyLimit) {
-      lowerCostOption = serverlessComparison.id;
-      recommendedPlanItem = {
-        id: serverlessComparison.id,
-        name: serverlessComparison.name,
-        quantity: serverlessComparison.packsNeeded
-      };
-    }
-
-    const monthlySavingsUsd = (recommendedDedicated && serverlessComparison.withinPolicyLimit)
-      ? Number(Math.abs(recommendedDedicated.monthlyUsd - serverlessComparison.monthlyUsd).toFixed(2))
-      : null;
-    const breakEvenTokensMillions = recommendedDedicated
-      ? Math.ceil(recommendedDedicated.monthlyUsd / packSku.monthlyUsd) * 50
-      : null;
-
-    this.latestSizing = {
-      ok: true,
-      modelBillions,
-      quantization: args.quantization,
-      quantizationLabel: quantSpec.label,
-      contextLengthK,
-      kvMultiplier,
-      kvHeadroomPct,
-      monthlyTokensMillions,
-      requiredVramGb,
-      dedicatedOptions,
-      recommendedDedicated,
-      serverlessComparison,
-      lowerCostOption,
-      recommendedPlanItem,
-      monthlySavingsUsd,
-      monthlySavingsFormatted: monthlySavingsUsd !== null ? SiteData.formatUsd(monthlySavingsUsd) : null,
-      breakEvenTokensMillions
-    };
+    this.latestSizing = sizing;
     this.renderSizing();
     this.renderCart();
     return this.latestSizing;
@@ -415,6 +304,9 @@ class InferDeskPage {
       return "";
     }
     const policies = this.readPagePolicies();
+    const annualRunRate = Number.isFinite(Number(reservation.monthlyTotalUsd))
+      ? SiteData.formatUsd(Number(reservation.monthlyTotalUsd) * 12)
+      : null;
     const lines = [
       `# InferDesk Capacity Quote ${InferDeskPage.sanitizeMdCell(reservation.requestId)}`,
       "",
@@ -424,6 +316,8 @@ class InferDeskPage {
       `- **Total VRAM:** ${reservation.totalVramGb} GB`,
       `- **Est. Peak Throughput:** ${reservation.peakTokensPerSec} tok/s`,
       `- **Estimated Monthly Total:** ${reservation.monthlyTotalFormatted}/mo`,
+      ...(annualRunRate ? [`- **Estimated Annual Run Rate:** ${annualRunRate}/yr`] : []),
+      ...(this.latestSizing ? [`- **Active Sizing Basis:** ${this.latestSizing.modelBillions}B ${this.latestSizing.quantizationLabel} @ ${this.latestSizing.contextLengthK}k (${this.latestSizing.requiredVramGb} GB VRAM, ${this.latestSizing.requiredSustainedTokPerSec} tok/s sustained)`] : []),
       "",
       "## Selected Workloads",
       "| SKU | Qty | Unit Monthly | Line Monthly |",
@@ -808,12 +702,12 @@ class InferDeskPage {
     out.replaceChildren();
 
     const p1 = document.createElement("p");
-    p1.textContent = `Estimated VRAM needed: ${s.requiredVramGb} GB (${s.modelBillions}B @ ${s.quantizationLabel}, ${s.contextLengthK}k context, +${s.kvHeadroomPct}% KV-cache headroom).`;
+    p1.textContent = `Estimated requirements: ${s.requiredVramGb} GB VRAM & ${s.requiredSustainedTokPerSec} tok/s sustained (${s.modelBillions}B @ ${s.quantizationLabel}, ${s.contextLengthK}k context, +${s.kvHeadroomPct}% KV-cache headroom).`;
 
     const p2 = document.createElement("p");
     if (s.recommendedDedicated) {
       const r = s.recommendedDedicated;
-      p2.textContent = `Best dedicated fit: ${r.nodesNeeded}x ${r.name} (${r.totalVramGb} GB VRAM, ~${r.peakTokensPerSec} tok/s) at ${r.monthlyFormatted}/mo.`;
+      p2.textContent = `Best dedicated fit: ${r.nodesNeeded}x ${r.name} (${r.totalVramGb} GB VRAM, ~${r.peakTokensPerSec} tok/s, ${r.bottleneck}-sized) at ${r.monthlyFormatted}/mo.`;
     } else {
       p2.textContent = "Dedicated GPU fit exceeds the 50-node single-SKU quote cap; contact engineering for custom bare-metal.";
     }
@@ -849,7 +743,8 @@ class InferDeskPage {
         qty: `${opt.nodesNeeded} node(s)`,
         cap: `${opt.totalVramGb} GB · ${opt.peakTokensPerSec} tok/s`,
         monthly: opt.monthlyFormatted,
-        withinLimit: opt.withinPolicyLimit
+        withinLimit: opt.withinPolicyLimit,
+        bottleneck: opt.bottleneck
       })),
       {
         id: sv.id,
@@ -857,14 +752,15 @@ class InferDeskPage {
         qty: `${sv.packsNeeded} pack(s)`,
         cap: `${sv.packsNeeded * 50}M tok/mo`,
         monthly: sv.monthlyFormatted,
-        withinLimit: sv.withinPolicyLimit
+        withinLimit: sv.withinPolicyLimit,
+        bottleneck: "managed"
       }
     ];
     for (const row of rows) {
       const tr = document.createElement("tr");
       const isBest = row.id === s.lowerCostOption;
       if (isBest) tr.className = "is-best-row";
-      const statusText = !row.withinLimit ? ">50 cap" : (isBest ? "Best cost" : "Eligible");
+      const statusText = !row.withinLimit ? ">50 cap" : (isBest ? `Best cost (${row.bottleneck})` : `Eligible (${row.bottleneck})`);
       for (const val of [row.name, row.qty, row.cap, row.monthly, statusText]) {
         const td = document.createElement("td");
         td.textContent = val;

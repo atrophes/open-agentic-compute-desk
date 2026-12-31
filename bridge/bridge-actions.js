@@ -11,6 +11,7 @@ class BridgeActions {
 
   static registerActions(actions) {
     actions.register(BridgeActions.readStateAction());
+    actions.register(BridgeActions.estimateWorkloadFitAction());
   }
 
   static readStateAction() {
@@ -26,6 +27,18 @@ class BridgeActions {
         additionalProperties: false
       },
       execute: BridgeActions.readState
+    };
+  }
+
+  static estimateWorkloadFitAction() {
+    return {
+      name: "estimate_workload_fit",
+      description: "Read-only sizing calculator comparing dedicated GPU nodes vs serverless token packs for a model size, quantization, monthly volume, and optional context length.",
+      effect: "read",
+      availability: "bridge",
+      callerOrigins: BridgeActions.EVERY_SITE,
+      inputSchema: SiteData.ESTIMATE_WORKLOAD_SCHEMA,
+      execute: (args) => SiteData.computeWorkloadFit(args)
     };
   }
 

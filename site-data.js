@@ -84,7 +84,176 @@ export class SiteData {
     int4: { label: "INT4 (4-bit)", bytesPerParam: 0.55 }
   };
 
+  static BILLING_SECONDS_PER_MONTH = 730 * 3600;
+
+  static ESTIMATE_WORKLOAD_SCHEMA = {
+    type: "object",
+    additionalProperties: false,
+    required: ["modelBillions", "quantization", "monthlyTokensMillions"],
+    properties: {
+      modelBillions: {
+        type: "number",
+        minimum: 1,
+        maximum: 1000,
+        description: "Model parameter count in billions (e.g., 32, 70)."
+      },
+      quantization: {
+        type: "string",
+        enum: ["fp8", "bf16", "int4"],
+        description: "Weight precision."
+      },
+      monthlyTokensMillions: {
+        type: "number",
+        minimum: 1,
+        maximum: 10000,
+        description: "Expected monthly token volume in millions."
+      },
+      contextLengthK: {
+        type: "number",
+        minimum: 1,
+        maximum: 256,
+        description: "Optional max context length in thousands of tokens (default 8; adds KV-cache VRAM headroom above 8k)."
+      }
+    }
+  };
+
   static formatUsd(amount) {
     return `$${Number(amount).toFixed(2)}`;
+  }
+
+  /**
+   * Shared deterministic workload sizing model used by both local page tools
+   * and the cross-site read bridge so VRAM, throughput, and cost stay aligned.
+   */
+  static computeWorkloadFit(rawArgs) {
+    const args = rawArgs || {};
+    const modelBillions = Number(args.modelBillions);
+    if (!Number.isFinite(modelBillions) || modelBillions < 1 || modelBillions > 1000) {
+      return { ok: false, reason: "Model size must be between 1 and 1000 billion parameters.", field: "modelBillions" };
+    }
+    const quantSpec = SiteData.QUANTIZATION_BYTES[args.quantization];
+    if (!quantSpec) {
+      return { ok: false, reason: "Quantization must be one of: fp8, bf16, int4.", field: "quantization" };
+    }
+    const monthlyTokensMillions = Number(args.monthlyTokensMillions);
+    if (!Number.isFinite(monthlyTokensMillions) || monthlyTokensMillions < 1 || monthlyTokensMillions > 10000) {
+      return { ok: false, reason: "Monthly volume must be between 1 and 10000 million tokens.", field: "monthlyTokensMillions" };
+    }
+    const contextLengthK = args.contextLengthK === undefined ? 8 : Number(args.contextLengthK);
+    if (!Number.isFinite(contextLengthK) || contextLengthK < 1 || contextLengthK > 256) {
+      return { ok: false, reason: "Context length must be between 1 and 256 (in thousands of tokens).", field: "contextLengthK" };
+    }
+
+    const kvMultiplier = contextLengthK <= 8
+      ? 1.2
+      : Number((1.2 + ((contextLengthK - 8) / 120) * 0.35).toFixed(3));
+    const kvHeadroomPct = Math.round((kvMultiplier - 1) * 100);
+    const requiredVramGb = Number((modelBillions * quantSpec.bytesPerParam * kvMultiplier).toFixed(1));
+    const requiredSustainedTokPerSec = Number(
+      ((monthlyTokensMillions * 1_000_000) / SiteData.BILLING_SECONDS_PER_MONTH).toFixed(1)
+    );
+
+    const dedicatedOptions = [];
+    for (const sku of SiteData.CATALOG.filter((item) => item.tier === "gpu-node")) {
+      const vramNodesNeeded = Math.ceil(requiredVramGb / sku.vramGb);
+      const throughputNodesNeeded = Math.ceil(requiredSustainedTokPerSec / sku.maxTokensPerSec);
+      const nodesNeeded = Math.max(vramNodesNeeded, throughputNodesNeeded);
+      const bottleneck = throughputNodesNeeded > vramNodesNeeded
+        ? "throughput"
+        : (vramNodesNeeded > throughputNodesNeeded ? "vram" : "balanced");
+      const withinLimit = nodesNeeded <= 50;
+      const monthlyUsd = Number((sku.monthlyUsd * nodesNeeded).toFixed(2));
+      dedicatedOptions.push({
+        id: sku.id,
+        name: sku.name,
+        nodesNeeded,
+        vramNodesNeeded,
+        throughputNodesNeeded,
+        bottleneck,
+        withinPolicyLimit: withinLimit,
+        totalVramGb: sku.vramGb * nodesNeeded,
+        peakTokensPerSec: sku.maxTokensPerSec * nodesNeeded,
+        monthlyUsd,
+        monthlyFormatted: SiteData.formatUsd(monthlyUsd)
+      });
+    }
+    const validDedicated = dedicatedOptions.filter((opt) => opt.withinPolicyLimit);
+    validDedicated.sort((a, b) => a.monthlyUsd - b.monthlyUsd);
+    const recommendedDedicated = validDedicated[0] || null;
+
+    const packId = modelBillions <= 35 ? "api-qwen3-32b" : "api-nemotron-253b";
+    const packSku = SiteData.CATALOG.find((item) => item.id === packId);
+    const packsNeeded = Math.ceil(monthlyTokensMillions / 50);
+    const serverlessMonthlyUsd = Number((packSku.monthlyUsd * packsNeeded).toFixed(2));
+    const serverlessComparison = {
+      id: packSku.id,
+      name: packSku.name,
+      packsNeeded,
+      withinPolicyLimit: packsNeeded <= 50,
+      monthlyUsd: serverlessMonthlyUsd,
+      monthlyFormatted: SiteData.formatUsd(serverlessMonthlyUsd)
+    };
+
+    let lowerCostOption = "custom-quote-required";
+    let recommendedPlanItem = null;
+    if (recommendedDedicated && serverlessComparison.withinPolicyLimit) {
+      if (serverlessComparison.monthlyUsd <= recommendedDedicated.monthlyUsd) {
+        lowerCostOption = serverlessComparison.id;
+        recommendedPlanItem = {
+          id: serverlessComparison.id,
+          name: serverlessComparison.name,
+          quantity: serverlessComparison.packsNeeded
+        };
+      } else {
+        lowerCostOption = recommendedDedicated.id;
+        recommendedPlanItem = {
+          id: recommendedDedicated.id,
+          name: recommendedDedicated.name,
+          quantity: recommendedDedicated.nodesNeeded
+        };
+      }
+    } else if (recommendedDedicated) {
+      lowerCostOption = recommendedDedicated.id;
+      recommendedPlanItem = {
+        id: recommendedDedicated.id,
+        name: recommendedDedicated.name,
+        quantity: recommendedDedicated.nodesNeeded
+      };
+    } else if (serverlessComparison.withinPolicyLimit) {
+      lowerCostOption = serverlessComparison.id;
+      recommendedPlanItem = {
+        id: serverlessComparison.id,
+        name: serverlessComparison.name,
+        quantity: serverlessComparison.packsNeeded
+      };
+    }
+
+    const monthlySavingsUsd = (recommendedDedicated && serverlessComparison.withinPolicyLimit)
+      ? Number(Math.abs(recommendedDedicated.monthlyUsd - serverlessComparison.monthlyUsd).toFixed(2))
+      : null;
+    const breakEvenTokensMillions = recommendedDedicated
+      ? Math.ceil(recommendedDedicated.monthlyUsd / packSku.monthlyUsd) * 50
+      : null;
+
+    return {
+      ok: true,
+      modelBillions,
+      quantization: args.quantization,
+      quantizationLabel: quantSpec.label,
+      contextLengthK,
+      kvMultiplier,
+      kvHeadroomPct,
+      monthlyTokensMillions,
+      requiredVramGb,
+      requiredSustainedTokPerSec,
+      dedicatedOptions,
+      recommendedDedicated,
+      serverlessComparison,
+      lowerCostOption,
+      recommendedPlanItem,
+      monthlySavingsUsd,
+      monthlySavingsFormatted: monthlySavingsUsd !== null ? SiteData.formatUsd(monthlySavingsUsd) : null,
+      breakEvenTokensMillions
+    };
   }
 }

@@ -1,4 +1,5 @@
 import { App } from "./script.js";
+import { SiteData } from "./site-data.js";
 
 /**
  * Registers InferDesk site actions for the Open Agentic Web browser runtime.
@@ -17,36 +18,7 @@ class SiteActions {
       name: "estimate_workload_fit",
       description: "Read-only sizing calculator comparing dedicated GPU nodes vs serverless token packs for a model size, quantization, monthly token volume, and optional context length.",
       effect: "read",
-      inputSchema: {
-        type: "object",
-        additionalProperties: false,
-        required: ["modelBillions", "quantization", "monthlyTokensMillions"],
-        properties: {
-          modelBillions: {
-            type: "number",
-            minimum: 1,
-            maximum: 1000,
-            description: "Model parameter count in billions (e.g., 32, 70)."
-          },
-          quantization: {
-            type: "string",
-            enum: ["fp8", "bf16", "int4"],
-            description: "Weight precision."
-          },
-          monthlyTokensMillions: {
-            type: "number",
-            minimum: 1,
-            maximum: 10000,
-            description: "Expected monthly token volume in millions."
-          },
-          contextLengthK: {
-            type: "number",
-            minimum: 1,
-            maximum: 256,
-            description: "Optional max context length in thousands of tokens (default 8; adds KV-cache VRAM headroom above 8k)."
-          }
-        }
-      },
+      inputSchema: SiteData.ESTIMATE_WORKLOAD_SCHEMA,
       execute: (args) => App.page.estimateWorkloadFit(args)
     };
   }

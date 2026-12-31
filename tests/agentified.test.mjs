@@ -253,6 +253,9 @@ class AgentifiedSiteTest {
     const shared = await AgentifiedSiteTest.bridgeActions();
     assert.ok(shared.has(READ_ACTION), "Bridge should share public get_site_state.");
     assert.deepEqual(shared.get(READ_ACTION).callerOrigins, ["*"]);
+    assert.ok(shared.has(ESTIMATE_ACTION), "Bridge should share public estimate_workload_fit.");
+    assert.equal(shared.get(ESTIMATE_ACTION).effect, "read");
+    assert.deepEqual(shared.get(ESTIMATE_ACTION).callerOrigins, ["*"]);
     for (const name of loaded.manifest.actions.agentTools) {
       assert.ok(registered.has(name), `agentTools ${name} missing locally.`);
       assert.equal(registered.get(name).availability, "local-only");
@@ -751,17 +754,49 @@ class AgentifiedSiteTest {
     assert.equal(badCtx.ok, false);
     assert.equal(badCtx.field, "contextLengthK");
 
-    // Verify >50 serverless pack cap falls back cleanly to eligible dedicated nodes
-    const giant = App.page.estimateWorkloadFit({
+    // Verify >50 serverless pack cap falls back cleanly to eligible dedicated nodes (VRAM-bound vs throughput-bound)
+    const giantVram = App.page.estimateWorkloadFit({
+      modelBillions: 1000,
+      quantization: "bf16",
+      monthlyTokensMillions: 5000
+    });
+    assert.equal(giantVram.ok, true);
+    assert.equal(giantVram.serverlessComparison.withinPolicyLimit, false);
+    assert.equal(giantVram.lowerCostOption, "gpu-mi300x-node");
+    assert.equal(giantVram.recommendedDedicated.nodesNeeded, 13);
+    assert.equal(giantVram.recommendedDedicated.bottleneck, "vram");
+    assert.equal(giantVram.recommendedPlanItem.quantity, 13);
+
+    const giantThroughput = App.page.estimateWorkloadFit({
       modelBillions: 1000,
       quantization: "bf16",
       monthlyTokensMillions: 10000
     });
-    assert.equal(giant.ok, true);
-    assert.equal(giant.serverlessComparison.withinPolicyLimit, false);
-    assert.equal(giant.lowerCostOption, "gpu-mi300x-node");
-    assert.equal(giant.recommendedDedicated.nodesNeeded, 13);
-    assert.equal(giant.recommendedPlanItem.quantity, 13);
+    assert.equal(giantThroughput.ok, true);
+    assert.equal(giantThroughput.recommendedDedicated.nodesNeeded, 17);
+    assert.equal(giantThroughput.recommendedDedicated.bottleneck, "throughput");
+
+    // Verify high-volume 32B workload scales nodes for sustained throughput & bridge action matches local output
+    const highTps = App.page.estimateWorkloadFit({
+      modelBillions: 32,
+      quantization: "fp8",
+      monthlyTokensMillions: 2000
+    });
+    assert.equal(highTps.ok, true);
+    assert.equal(highTps.requiredSustainedTokPerSec, 761);
+    const l40sHigh = highTps.dedicatedOptions.find((o) => o.id === "gpu-l40s-node");
+    assert.equal(l40sHigh.vramNodesNeeded, 1);
+    assert.equal(l40sHigh.throughputNodesNeeded, 7);
+    assert.equal(l40sHigh.nodesNeeded, 7);
+    assert.equal(l40sHigh.bottleneck, "throughput");
+
+    const bridge = await AgentifiedSiteTest.bridgeActions();
+    const bridgeEstimate = await bridge.get(ESTIMATE_ACTION).execute({
+      modelBillions: 32,
+      quantization: "fp8",
+      monthlyTokensMillions: 2000
+    });
+    assert.deepEqual(bridgeEstimate, highTps);
   }
 
   static async testMarkdownSanitizationAndCatalogPlanBadges() {
@@ -773,10 +808,12 @@ class AgentifiedSiteTest {
       regionLabel: "US East (Virginia)",
       totalVramGb: 48,
       peakTokensPerSec: 115,
+      monthlyTotalUsd: 788.4,
       monthlyTotalFormatted: "$788.40",
       items: [{ id: "gpu-l40s-node", name: "L40S 48GB", quantity: 1, unitMonthlyUsd: 788.4, lineMonthlyFormatted: "$788.40" }]
     });
     assert.ok(cleanMd.includes("- **Workspace:** Alpha \\|Injected\\| Team"));
+    assert.ok(cleanMd.includes("- **Estimated Annual Run Rate:** $9460.80/yr"));
     assert.ok(!cleanMd.includes("\n|Injected|"));
     assert.ok(!cleanMd.includes("\u202e"));
 
